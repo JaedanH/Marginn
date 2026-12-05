@@ -7,8 +7,13 @@ import { useToast } from '../../context/ToastContext';
 import { edgeFunctionAuthHeaders } from '../../supabaseClient';
 import { supabaseFunctionUrl } from '../../lib/supabaseFunctions';
 import { useCharityWorkspace } from '../../charity/useCharityWorkspace';
-import { adviseCharityPrice } from '../../charity/priceAdvice';
-import { identifyCharityItem, type IdentificationSource } from '../../charity/identifyItem';
+import { identifyPhotos } from '../../charity/scan/pipeline';
+import { fetchEbayActiveMedian } from '../../charity/scan/ebayBrowse';
+import { quotePrice } from '../../charity/scan/pricing';
+import { LOW_CONFIDENCE } from '../../charity/scan/types';
+import type { ScanPhoto } from '../../charity/scan/types';
+import GuidedCapture from './GuidedCapture';
+import type { IdentificationSource } from '../../charity/identifyItem';
 import {
   CATEGORY_LABELS,
   CONDITION_LABELS,
@@ -47,12 +52,19 @@ export default function FloorPage() {
   const [condition, setCondition] = useState<ShopCondition | ''>('');
   const [brand, setBrand] = useState('');
   const [style, setStyle] = useState('');
+  const [sizeLabel, setSizeLabel] = useState('');
   const [giftAid, setGiftAid] = useState(false);
+  const [donorOptIn, setDonorOptIn] = useState(false);
   const [donorReference, setDonorReference] = useState('');
   const [liveValue, setLiveValue] = useState<number | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [photoWasRead, setPhotoWasRead] = useState(false);
-  const [idNote, setIdNote] = useState('Photograph the donation, confirm what it is, print the ticket, then the next item.');
+  const [idNote, setIdNote] = useState('Photograph the front, the brand label, and the care label. Then confirm anything highlighted.');
+  const [conf, setConf] = useState<Record<string, number>>({});
+  const [ebayMedian, setEbayMedian] = useState<number | null>(null);
+  const [ebayCount, setEbayCount] = useState(0);
+  const [railRatio, setRailRatio] = useState(0.4);
+  const [sendThreshold, setSendThreshold] = useState(10);
   const [identifying, setIdentifying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [bag, setBag] = useState<BagItem[]>([]);
@@ -65,7 +77,10 @@ export default function FloorPage() {
     if (workspace.mode === 'practice' || workspace.mode === 'offline') {
       const stored = loadPractice();
       setSessionLabel(stored.sessionLabel);
-      setPracticeShopName(stored.shops.find((shop) => shop.id === stored.activeShopId)?.name ?? 'Practice shop');
+      const practiceShop = stored.shops.find((shop) => shop.id === stored.activeShopId);
+      setPracticeShopName(practiceShop?.name ?? 'Practice shop');
+      setRailRatio(practiceShop?.railRatio ?? 0.4);
+      setSendThreshold(practiceShop?.sendOnlineThresholdGbp ?? 10);
       setBag(stored.items.filter((item) => item.shopId === stored.activeShopId).map(toBagItem));
     }
   }, [workspace.mode]);
@@ -104,10 +119,30 @@ export default function FloorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const advice = useMemo(
-    () => adviseCharityPrice({ category, condition, brand, liveOnlineValueGbp: liveValue }),
-    [category, condition, brand, liveValue],
+  const quote = useMemo(
+    () => quotePrice({
+      category,
+      condition,
+      brand,
+      ebayActiveMedianGbp: ebayMedian,
+      ebayCount,
+      railRatio: workspace.activeShop?.rail_ratio ?? railRatio,
+      sendOnlineThresholdGbp: workspace.activeShop?.send_online_threshold_gbp ?? sendThreshold,
+    }),
+    [category, condition, brand, ebayMedian, ebayCount, railRatio, sendThreshold, workspace.activeShop],
   );
+  const advice = {
+    suggestedPriceGbp: quote.railGbp,
+    lowGbp: quote.railGbp,
+    highGbp: quote.premiumGbp,
+    priceSource: quote.railGbp == null ? 'unavailable' as const : 'shop_band' as const,
+    priceGuideLabel: quote.label,
+    sellOnline: quote.sendOnline,
+    onlineReason: quote.sendOnline ? 'live_value' as const : null,
+    onlineValueGbp: quote.onlineValueGbp,
+    onlineValueSource: quote.onlineOrigin === 'ebay-active' ? 'live' as const : 'unavailable' as const,
+    onlineNote: quote.label,
+  };
 
   const source: IdentificationSource = photoWasRead ? 'analyse-item' : category ? 'staff' : 'unavailable';
   const ready = Boolean(category && condition && advice.priceSource === 'shop_band');
@@ -149,24 +184,40 @@ export default function FloorPage() {
     reader.readAsDataURL(next);
   };
 
-  const identify = async () => {
-    if (!file) return;
+  const identify = async (shots: ScanPhoto[], clip = false) => {
     setIdentifying(true);
-    const result = await identifyCharityItem({ file, session: session ?? null, userId: user?.id ?? null });
-    setIdentifying(false);
-    setIdNote(result.note);
-    if (result.status === 'unavailable') {
-      setPhotoWasRead(false);
-      setLiveValue(null);
-      return;
+    setIdNote('Reading the label with Tesseract, then classifying the front photo with CLIP if it loads.');
+    try {
+      const result = await identifyPhotos(shots, { clip });
+      setPhotoWasRead(true);
+      if (result.category.value) setCategory(result.category.value);
+      if (result.brand.value) setBrand(result.brand.value);
+      if (result.sizeLabel.value) setSizeLabel(result.sizeLabel.value);
+      if (result.style.value) setStyle(result.style.value);
+      setConf({
+        category: result.category.confidence,
+        brand: result.brand.confidence,
+        size: result.sizeLabel.confidence,
+        material: result.material.confidence,
+        condition: result.condition.confidence,
+      });
+      const query = [result.brand.value, result.category.value].filter(Boolean).join(' ');
+      const ebay = await fetchEbayActiveMedian(query);
+      setEbayMedian(ebay.medianGbp);
+      setEbayCount(ebay.count);
+      setIdNote(`${result.note} ${ebay.note}`.trim());
+      const front = shots.find((shot) => shot.role === 'front');
+      if (front) {
+        const reader = new FileReader();
+        reader.onload = () => setPreview(typeof reader.result === 'string' ? reader.result : null);
+        reader.readAsDataURL(front.file);
+        setFile(front.file);
+      }
+    } catch (err) {
+      setIdNote(err instanceof Error ? err.message : 'The open-model read failed. Choose the category yourself. No price was invented from a failed read.');
+    } finally {
+      setIdentifying(false);
     }
-    setPhotoWasRead(true);
-    if (result.category) setCategory(result.category);
-    if (result.condition) setCondition(result.condition);
-    if (result.brand) setBrand(result.brand);
-    if (result.style) setStyle(result.style);
-    setLiveValue(result.liveOnlineValueGbp);
-    setImageUrl(result.imageUrl);
   };
 
   const resetItem = () => {
@@ -176,6 +227,7 @@ export default function FloorPage() {
     setCondition('');
     setBrand('');
     setStyle('');
+    setSizeLabel('');
     setGiftAid(false);
     setDonorReference('');
     setLiveValue(null);
@@ -241,6 +293,7 @@ export default function FloorPage() {
           identificationSource: source,
           giftAid,
           donorReference,
+          sizeLabel: sizeLabel.trim(),
           imageUrl,
         });
         setBag((current) => [local, ...current]);
@@ -265,6 +318,10 @@ export default function FloorPage() {
             identificationSource: source,
             giftAid,
             donorReference: donorReference.trim(),
+            donorOptIn,
+            sizeLabel: sizeLabel.trim(),
+            hiddenFromPublic: false,
+            soldAt: null,
             createdAt: local.createdAt,
           });
         });
@@ -373,57 +430,16 @@ export default function FloorPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-6">
         <section className="bg-white border border-gray-200 rounded-2xl p-4 sm:p-6">
-          <div
-            role="button"
-            tabIndex={0}
-            className="border-2 border-dashed border-gray-300 rounded-xl p-4 text-center cursor-pointer bg-gray-50"
-            onClick={() => fileRef.current?.click()}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                fileRef.current?.click();
-              }
-            }}
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => {
-              event.preventDefault();
-              onFile(event.dataTransfer.files[0] ?? null);
-            }}
-          >
-            {preview ? (
-              <img src={preview} alt="Donation to price" className="max-h-52 mx-auto rounded-lg object-contain" />
-            ) : (
-              <div className="py-8">
-                <i className="ri-camera-line text-3xl text-gray-400" />
-                <p className="mt-2 text-sm text-gray-600">Take a photo. You can also skip it and choose the category.</p>
-              </div>
-            )}
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={(event) => onFile(event.target.files?.[0] ?? null)}
-            />
-          </div>
-
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void identify()}
-              disabled={!file || identifying}
-              className="border border-[#1a3d2b] text-[#1a3d2b] text-sm font-semibold px-4 py-2 rounded-md disabled:opacity-50"
-            >
-              {identifying ? 'Reading photo…' : 'Read the photo'}
-            </button>
-            <span className="text-xs text-gray-500">{photoWasRead ? 'Read from the photo — confirm it' : 'Not read from a photo yet'}</span>
-          </div>
+          <GuidedCapture busy={identifying} onPhotos={(shots, options) => void identify(shots, options.clip)} />
+          {preview && (
+            <img src={preview} alt="Front of the donation" className="mt-3 max-h-40 rounded-lg object-contain" />
+          )}
+          <p className="mt-2 text-xs text-gray-500">{photoWasRead ? 'Open-model read — confirm highlighted fields' : 'Not read yet'}</p>
           <p className="mt-2 text-sm text-gray-600">{idNote}</p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
-            <label className="text-sm font-medium">
-              Category
+            <label className={`text-sm font-medium ${conf.category != null && conf.category < LOW_CONFIDENCE ? 'text-amber-800' : ''}`}>
+              Category {conf.category != null ? `(${Math.round(conf.category * 100)}% confidence)` : ''}
               <select
                 className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5 bg-white text-base"
                 value={category}
@@ -437,8 +453,8 @@ export default function FloorPage() {
                 ))}
               </select>
             </label>
-            <label className="text-sm font-medium">
-              Condition
+            <label className={`text-sm font-medium ${conf.condition != null && conf.condition < LOW_CONFIDENCE ? 'text-amber-800' : ''}`}>
+              Condition {conf.condition != null && conf.condition < LOW_CONFIDENCE ? '(not read — tap one)' : ''}
               <select
                 className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5 bg-white text-base"
                 value={condition}
@@ -452,8 +468,8 @@ export default function FloorPage() {
                 ))}
               </select>
             </label>
-            <label className="text-sm font-medium">
-              Brand
+            <label className={`text-sm font-medium ${conf.brand != null && conf.brand < LOW_CONFIDENCE ? 'text-amber-800' : ''}`}>
+              Brand {conf.brand != null ? `(${Math.round(conf.brand * 100)}%)` : ''}
               <input
                 className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5"
                 value={brand}
@@ -470,11 +486,20 @@ export default function FloorPage() {
                 placeholder="Optional"
               />
             </label>
+            <label className="text-sm font-medium">
+              Size
+              <input
+                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5"
+                value={sizeLabel}
+                onChange={(event) => setSizeLabel(event.target.value)}
+                placeholder="If you can read it"
+              />
+            </label>
           </div>
 
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="rounded-xl bg-[#1a3d2b] text-white p-4">
-              <p className="text-xs uppercase tracking-widest text-white/70">Rail price · about 2 weeks</p>
+              <p className="text-xs uppercase tracking-widest text-white/70">Quick-sale rail · about 14 days</p>
               <p className="text-4xl font-bold mt-1">{advice.suggestedPriceGbp == null ? '—' : formatGbp(advice.suggestedPriceGbp)}</p>
               <p className="text-sm text-white/80 mt-1">
                 {advice.lowGbp != null && advice.highGbp != null
@@ -483,11 +508,18 @@ export default function FloorPage() {
               </p>
             </div>
             <div className="rounded-xl border border-gray-200 p-4">
-              <p className="text-xs uppercase tracking-widest text-gray-500">Estimated online price</p>
-              <p className="text-3xl font-bold mt-1">
-                {advice.onlineValueGbp == null ? 'Not available' : formatGbp(advice.onlineValueGbp)}
+              <p className="text-xs uppercase tracking-widest text-gray-500">
+                {quote.onlineOrigin === 'ebay-active' ? 'eBay active asking price' : quote.onlineOrigin === 'seed' ? 'Seed table estimate' : 'Online figure'}
               </p>
-              <p className="text-xs text-gray-500 mt-2">Separate from the rail price. Blank when no sold listings came back. Marginn does not list the item online.</p>
+              <p className="text-3xl font-bold mt-1">
+                {quote.onlineValueGbp == null ? 'Not available' : formatGbp(quote.onlineValueGbp)}
+              </p>
+              <p className="text-xs text-gray-500 mt-2">
+                {quote.onlineOrigin === 'seed'
+                  ? 'Seed data, not a sold listing. Not shown on the public rail.'
+                  : 'Active listings, not sold prices. Not shown on the public rail.'}
+                {quote.recommendedGbp != null ? ` Quick £${quote.railGbp} · recommended £${quote.recommendedGbp} · premium £${quote.premiumGbp}.` : ''}
+              </p>
             </div>
           </div>
           <p className="text-xs text-gray-500 mt-2">{advice.priceGuideLabel}</p>
@@ -511,10 +543,16 @@ export default function FloorPage() {
               <span>
                 <span className="font-semibold">Gift Aid</span>
                 <span className="block text-gray-600">
-                  Optional. Eligible donations let the charity claim 25p per £1. This does not change the rail price.
+                  Optional. Eligible donations let the charity claim 25p per £1. This does not change the rail price. This is not an HMRC retail Gift Aid submission.
                 </span>
               </span>
             </label>
+            {giftAid && (
+              <label className="mt-3 flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={donorOptIn} onChange={(event) => setDonorOptIn(event.target.checked)} />
+                <span>Donor opts in to one message if this sells. Consent is required. The shop must also turn messages on. Nothing is sent without an email provider key.</span>
+              </label>
+            )}
             {giftAid && (
               <div className="mt-3">
                 <label className="text-sm font-medium block">

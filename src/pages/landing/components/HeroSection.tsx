@@ -11,7 +11,7 @@ export default function HeroSection() {
           </h1>
           <p className="mt-5 text-lg text-gray-600 leading-relaxed">
             Volunteers photograph an item, confirm what it is, and get a rail price aimed at selling within about two weeks.
-            A separate online estimate flags pieces worth sending online. Clothes stay in use instead of reaching landfill.
+            A separate online estimate flags pieces worth sending online. Shops that opt in also put the rail price on a public live rail, so bargain hunters can see what is in store today. That listing is the scan itself — volunteers do no extra work — and it never shows the online value.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <Link to="/shop" className="bg-[#1a3d2b] text-white px-5 py-3 rounded-md font-semibold text-sm">
@@ -19,6 +19,9 @@ export default function HeroSection() {
             </Link>
             <Link to="/signup" className="border border-[#1a3d2b] text-[#1a3d2b] px-5 py-3 rounded-md font-semibold text-sm">
               Start a free pilot
+            </Link>
+            <Link to="/browse" className="text-sm font-semibold text-[#1a3d2b] px-2 py-3">
+              Browse the live rail
             </Link>
           </div>
           <p className="mt-4 text-sm text-gray-500">One shop. Unlimited pricing. No card for the pilot. No marketplace listing.</p>

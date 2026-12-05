@@ -1,0 +1,47 @@
+{
+  "ocr": {
+    "images": 3,
+    "brandAccuracy": "100% (3/3)",
+    "sizeAccuracy": "100% (3/3)",
+    "materialAccuracy": "100% (3/3)",
+    "note": "Synthetic printed labels, not photographs of worn labels. This is an upper bound for clean type, not for creased care labels."
+  },
+  "clip": {
+    "images": 4,
+    "categoryAccuracy": "75% (3/4)",
+    "error": null,
+    "note": "Zero-shot Xenova/clip-vit-base-patch32 on Wikimedia photos. One photo per category. Not a Fashionpedia benchmark."
+  },
+  "price": {
+    "ebay": "Not run. No EBAY_CLIENT_ID in this environment, so there is no sold or active price error against the market.",
+    "seedMedianAbsolutePercentErrorVsAuthorEstimates": 49.2,
+    "seedExampleJeansGoodUnbrandedGbp": 15,
+    "note": "Reference prices are the author estimates listed in this script, not sold comps. The error measures the seed table against those estimates. It is not marketplace accuracy."
+  },
+  "photos": [
+    {
+      "title": "File:Blue Jeans from the rear.jpg",
+      "licence": "CC BY 2.0",
+      "page": "https://commons.wikimedia.org/wiki/File:Blue_Jeans_from_the_rear.jpg",
+      "category": "jeans"
+    },
+    {
+      "title": "File:T-shirt.jpg",
+      "licence": "CC BY-SA 3.0",
+      "page": "https://commons.wikimedia.org/wiki/File:T-shirt.jpg",
+      "category": "tshirt"
+    },
+    {
+      "title": "File:Knitted Sweater.jpg",
+      "licence": "CC BY-SA 4.0",
+      "page": "https://commons.wikimedia.org/wiki/File:Knitted_Sweater.jpg",
+      "category": "knitwear"
+    },
+    {
+      "title": "File:Leather handbag by Les cuirs d'Agathe (DSC07738).jpg",
+      "licence": "CC BY 4.0",
+      "page": "https://commons.wikimedia.org/wiki/File:Leather_handbag_by_Les_cuirs_d%27Agathe_(DSC07738).jpg",
+      "category": "bag"
+    }
+  ]
+}

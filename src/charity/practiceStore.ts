@@ -14,6 +14,19 @@ export interface PracticeShop {
   id: string;
   name: string;
   town: string;
+  postcode: string;
+  address: string;
+  openingHours: string;
+  /** Off until the shop turns the public rail on. */
+  publicListing: boolean;
+  listingMaxAgeDays: number;
+  railRatio: number;
+  sendOnlineThresholdGbp: number;
+  outcomes: Array<'sold_fast' | 'sold' | 'reduced' | 'unsold'>;
+  depositFlatGbp: number;
+  holdHours: number;
+  donorMessagesEnabled: boolean;
+  donorTemplate: string;
 }
 
 export interface PracticeMember {
@@ -42,7 +55,22 @@ export interface PracticeItem {
   identificationSource: IdentificationSource;
   giftAid: boolean;
   donorReference: string;
+  sizeLabel: string;
+  hiddenFromPublic: boolean;
+  soldAt: string | null;
+  donorOptIn: boolean;
   createdAt: string;
+}
+
+export interface PracticeReservation {
+  id: string;
+  itemId: string;
+  depositGbp: number;
+  collectionCode: string;
+  reservedUntil: string;
+  status: 'held' | 'collected' | 'released';
+  /** Always states that no card was taken in practice mode. */
+  payment: 'not_charged';
 }
 
 export interface PracticeState {
@@ -50,6 +78,7 @@ export interface PracticeState {
   shops: PracticeShop[];
   members: PracticeMember[];
   items: PracticeItem[];
+  reservations: PracticeReservation[];
   activeShopId: string;
   sessionLabel: string;
 }
@@ -58,9 +87,26 @@ function emptyState(): PracticeState {
   const shopId = 'practice-shop';
   return {
     organisationName: 'Practice charity',
-    shops: [{ id: shopId, name: 'Practice shop', town: 'This browser' }],
+    shops: [{
+      id: shopId,
+      name: 'Practice shop',
+      town: '',
+      postcode: '',
+      address: '',
+      openingHours: '',
+      publicListing: false,
+      listingMaxAgeDays: 14,
+      railRatio: 0.4,
+      sendOnlineThresholdGbp: 10,
+      outcomes: [],
+      depositFlatGbp: 2,
+      holdHours: 24,
+      donorMessagesEnabled: false,
+      donorTemplate: 'Your {item} sold for £{price}. If Gift Aid applies, the claim is 25p per £1. This is not an HMRC submission.',
+    }],
     members: [],
     items: [],
+    reservations: [],
     activeShopId: shopId,
     sessionLabel: 'This bag',
   };
@@ -72,6 +118,31 @@ export function loadPractice(): PracticeState {
     if (!raw) return emptyState();
     const parsed = JSON.parse(raw) as PracticeState;
     if (!parsed?.shops?.length) return emptyState();
+    parsed.shops = parsed.shops.map((shop) => ({
+      postcode: '',
+      address: '',
+      openingHours: '',
+      publicListing: false,
+      listingMaxAgeDays: 14,
+      railRatio: 0.4,
+      sendOnlineThresholdGbp: 10,
+      outcomes: [],
+      depositFlatGbp: 2,
+      holdHours: 24,
+      donorMessagesEnabled: false,
+      donorTemplate: 'Your {item} sold for £{price}. If Gift Aid applies, the claim is 25p per £1. This is not an HMRC submission.',
+      ...shop,
+    }));
+    parsed.items = (parsed.items ?? []).map((item) => ({
+      sizeLabel: '',
+      hiddenFromPublic: false,
+      soldAt: null,
+      giftAid: false,
+      donorReference: '',
+      donorOptIn: false,
+      ...item,
+    }));
+    parsed.reservations = parsed.reservations ?? [];
     return parsed;
   } catch {
     return emptyState();

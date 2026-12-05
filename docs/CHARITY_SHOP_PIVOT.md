@@ -1,10 +1,74 @@
 # Charity shop pivot
 
+Product notes for the six differences from other charity tools are in [USP_NOTES.md](./USP_NOTES.md). Shops are not charged for scanning or the public rail. Reseller Pro and Shop Plus are placeholders and are not billed.
+
 Audit of Marginn as it works today, and the shop-floor product built on top of it.
 
 Marginn was a tool for individual clothing resellers: photograph an item, identify it, compare Vinted, Depop, and eBay, then show net profit and a max buy price. The charity version is for shop staff and volunteers. It prices a donation for the rail, flags pieces to send online, prints a ticket, and exports a CSV for the till the shop already uses. It does not list items on marketplaces. Listing platforms (Thriftify, Listopia, Listing Monster, Shopfront) already cover that job.
 
 Nothing in this document was applied to the live Supabase project or to Vercel.
+
+## Scan engines (charity floor)
+
+Before this change, the charity floor called `analyse-item` when someone was signed in. That function is real: Anthropic vision, then eBay Finding/Browse, then ScrapingBee fetches of Vinted and Depop pages. If those keys are missing it falls through to a brand table and, last, a hard-coded £40 baseline. The unused file `ImageUpload.tsx` is a mock (a fixed Nike Air Jordan and invented marketplace averages). It is still not imported.
+
+The charity floor no longer calls that pipeline. Scraping Vinted, Depop, or eBay HTML is out. The reseller page `/scan` still uses `analyse-item` unchanged.
+
+What the floor runs now:
+
+| Step | Engine | When |
+| --- | --- | --- |
+| Brand, size, fibre | Tesseract.js OCR plus a small brand lexicon (`src/charity/scan/parseLabel.ts`) | Every “Read photos” |
+| Category | CLIP zero-shot, `Xenova/clip-vit-base-patch32`, only if the volunteer ticks it | Optional. First run downloads about 150MB |
+| Condition | Not estimated | Volunteer chooses Good, Fair, or Worn |
+| Online figure | eBay Browse API active asking prices, median, only if `ebay-browse` is deployed and the OAuth client is set. Otherwise the seed table in `src/charity/scan/pricing.ts` | After a category is known |
+| Rail price | `round(online × shop rail ratio)`, default ratio 0.40, aimed at about 14 days. Also shows a recommended and a premium point (ratio + 0.15 and + 0.30) | Always, once category and condition are set |
+| Send online | Online figure ≥ shop threshold, default £10 | Staff only. Never on `/browse` |
+| Hosted vision | `POST` to `VITE_HOSTED_VISION_URL` | Only if `VITE_HOSTED_VISION_ENABLED=true`. Response is not applied |
+
+Low-confidence fields (under 55%) are highlighted. Condition always is, because it is not read.
+
+Corrections and sold/reduced/unsold outcomes are in `supabase/migrations/20261205180000_scan_learning.sql`. A sold outcome on the practice rail is stored in this browser and `suggestRailRatio` nudges the ratio (fast sales up, unsold or reduced down). It does not change the saved ratio until someone saves shop settings. It is a rule, not a trained model.
+
+### Accuracy (measured here)
+
+Harness: `node` via esbuild of `tools/eval-scan/eval.ts`. Numbers are in `tools/eval-scan/results.json`.
+
+| Check | Result | What it actually is |
+| --- | --- | --- |
+| Brand, clean printed labels | 100% (3/3) | Nike, Levi's, Gap drawn in Noto Sans at 72px. Not creased garment labels |
+| Size, same labels | 100% (3/3) | M, 32x32, UK 12 |
+| Fibre, same labels | 100% (3/3) | “100% COTTON”, “65% POLYESTER” |
+| Category, CLIP, 4 Wikimedia photos | 75% (3/4) | Jeans, t-shirt, and knitted sweater matched. A leather handbag was called trousers at confidence 0.27 |
+| Price vs sold listings | Not measured | No eBay key in this environment |
+| Seed table vs author estimates | 49% median absolute error | The references are guesses in the harness (jeans £28, t-shirt £14, knitwear £25, bag £25), not market data. Unbranded good jeans in the seed table are £15 |
+
+Do not treat the 100% OCR figure as performance on a real donation. A tiny default bitmap font was misread (Nike only, Levi's became “Lews”) before the labels were redrawn larger. Creased labels are untested.
+
+Default on the floor is Tesseract, with CLIP off until ticked, because the category sample is four photos and the model is a 149MB download. CLIP is the better category engine of the two that ran. Nothing else was accurate enough to turn on by default.
+
+### Cost and latency
+
+| Engine | Money | Time |
+| --- | --- | --- |
+| Tesseract.js | £0. Runs in the browser | About 1–3 seconds once the language data is cached |
+| CLIP ViT-B/32 quantized | £0. Runs in the browser | About 149MB the first time. On this machine, four photos classified in a few seconds after that. A phone will be slower. Not measured on a phone |
+| eBay Browse | eBay developer account. No per-call price in this repo | One token plus one search per read, only when keys exist |
+| Hosted vision (optional) | Whatever that endpoint charges. Off by default | Depends on the host. Hugging Face Inference or Replicate are the intended slots. No key is committed |
+| Anthropic, used only by the old reseller scan | Paid per image. Not used by the charity floor | — |
+
+### Licences of what this build ships
+
+| Piece | Licence |
+| --- | --- |
+| tesseract.js | Apache-2.0 |
+| Tesseract English traineddata (downloaded by the library) | Apache-2.0 |
+| @xenova/transformers | Apache-2.0 |
+| Xenova/clip-vit-base-patch32 (ONNX of OpenAI CLIP) | MIT |
+| Eval photos | Wikimedia Commons: CC BY 2.0, CC BY-SA 3.0, CC BY-SA 4.0, CC BY 4.0. Titles and pages are in `tools/eval-scan/photo-credits.json`. Not copied into the app |
+| Seed price table | Written for this repo |
+
+Not shipped: Ultralytics YOLO (AGPL), DeepFashion (non-commercial), FashionCLIP, rembg, Florence-2, Moondream, Qwen2-VL. They were considered and left out so the bundle stays on MIT/Apache/BSD/CC-BY terms. CC BY-SA photos were used only in the eval, not in the product UI.
 
 ## What is real, and what is not
 
@@ -150,6 +214,30 @@ RLS is on all five tables. Helpers live in the `private` schema so PostgREST doe
 
 Reseller plans are unchanged in `stripe-checkout` for existing subscribers.
 
+## Public live rail
+
+A priced item can also appear on `/browse` so resellers and bargain hunters can see what is on a rail near them, at the shop’s ticket price. The listing is the pricing scan. Volunteers do not fill in a second form.
+
+It is off until a manager turns on **List this shop on the public rail** under Shops. Each item can be hidden, or marked sold, from Priced items. Sold items leave the public page immediately. Anything older than the shop’s window (default 14 days, the same horizon as the rail price) is left off without a separate job.
+
+Visitors see photo (only if the scan stored an http image URL), category, brand, style, size, condition, rail price, shop name, town, and how long ago it was scanned. Filters are town, postcode, category, size, brand, and price. Sort is newest first. Mile radius is not offered: shops are not geocoded, and the page says so rather than inventing a distance.
+
+`/browse/:id` shows the address and opening hours the shop typed in, and states that the piece is in the shop only and may already have sold.
+
+The public read is `charity_browse_items` in `supabase/migrations/20261205170000_charity_public_rail.sql`. It is `security definer` and returns a fixed column list. Online value, the send-online flag, Gift Aid, and the donor reference are not in that list, so a visitor cannot request them by selecting extra columns. Anonymous users are not granted `select` on `charity_priced_items`. Shop staff still update their own rows through the existing policies.
+
+Reseller accounts are the same Supabase sign-up, with `?next=/browse` so they land on the rail instead of shop setup. Saved searches live in `reseller_saved_searches` (own rows only). **Reseller Pro** (`/reseller-pro`) is a labelled placeholder: no price, no Stripe call, and saved-search alerts are stored as a wish and not sent.
+
+### Risks and mitigations
+
+| Risk | What we do about it |
+| --- | --- |
+| Someone travels and the item has already sold | The detail page says it is in-store only and may have sold. Mark sold removes it at once. The 14-day window drops stale tickets. |
+| Cherry-pickers learn the resale value and clear the rail of the good pieces | The public function and the browse UI never include the online estimate or the send-online flag. Staff still see those on the floor. |
+| A donor reference or Gift Aid flag leaks | Those columns are not in the public function. |
+| A shop is listed without meaning to be | `public_listing` defaults to false. |
+| Practice data is mistaken for a real shop | Practice cards carry a banner and only exist in that browser. |
+
 ## What is still a placeholder
 
 - Rail bands are a shared guide in code, not each shop’s own price list, and not sold prices.
@@ -166,7 +254,7 @@ Reseller plans are unchanged in `stripe-checkout` for existing subscribers.
 
 Do this yourself. This change set does not run SQL against production, does not change Vercel, and does not contain secrets.
 
-1. **Supabase SQL.** In the SQL editor, run `supabase/migrations/20261205150000_charity_shop_accounts.sql` after the existing migrations. Confirm with the table list: `charity_organisations`, `charity_shops`, `charity_memberships`, `charity_pricing_sessions`, `charity_priced_items`, and `profiles.charity_shop_seats`.
+1. **Supabase SQL.** In the SQL editor, run `supabase/migrations/20261205150000_charity_shop_accounts.sql` and then `supabase/migrations/20261205170000_charity_public_rail.sql`. Confirm `charity_organisations`, `charity_shops` (including `public_listing`), `charity_priced_items` (including `sold_at` and `hidden_from_public`), `reseller_saved_searches`, and `profiles.charity_shop_seats`. Do not grant anonymous `select` on `charity_priced_items`; the browse function is the public read.
 2. **Auth.** Set `VITE_AUTH_ALLOWLIST_OFF=true` on Vercel, or put shop emails in `VITE_AUTH_ALLOWLIST_EMAILS`. Leave `VITE_PUBLIC_COMING_SOON` unset. In Supabase Auth, allow sign-ups, and add the Vercel URL to the redirect allow list.
 3. **Frontend env (Vercel, not git).** `VITE_PUBLIC_SUPABASE_URL`, `VITE_PUBLIC_SUPABASE_ANON_KEY`. Redeploy the frontend after this branch is merged. `npm run build` is the production build.
 4. **Edge secrets (Supabase, already the right place).** `ANTHROPIC_API_KEY` (identification), `EBAY_APP_ID` and `EBAY_CERT_ID` (eBay sold), `SCRAPINGBEE_API_KEY` (Vinted and Depop), `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` (the £29 plan), `SUPABASE_SERVICE_ROLE_KEY`. Optional `IMGBB_API_KEY` if you want a hosted image URL on the row.

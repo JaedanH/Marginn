@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import CharityShell from './CharityShell';
 import PriceTickets, { type PriceTicket } from './PriceTickets';
 import { useCharityWorkspace } from '../../charity/useCharityWorkspace';
-import { errorText, loadShopHistory, type CharityPricedItemRow } from '../../charity/api';
+import { errorText, loadShopHistory, setItemRailState, type CharityPricedItemRow } from '../../charity/api';
+import { updatePractice } from '../../charity/practiceStore';
 import { downloadCsv, pricedItemsToCsv } from '../../charity/csv';
 import { loadPractice } from '../../charity/practiceStore';
 import {
@@ -53,6 +54,9 @@ export default function HistoryPage() {
             identification_source: item.identificationSource,
             gift_aid: item.giftAid ?? false,
             donor_reference: item.donorReference || null,
+            size_label: item.sizeLabel ?? '',
+            hidden_from_public: item.hiddenFromPublic ?? false,
+            sold_at: item.soldAt ?? null,
             created_at: item.createdAt,
             shop_name: shop?.name ?? 'Practice shop',
           })),
@@ -78,6 +82,51 @@ export default function HistoryPage() {
   }, [workspace.mode, workspace.activeShop]);
 
   const shopName = workspace.activeShop?.name ?? 'Practice shop';
+
+  const markRow = async (row: CharityPricedItemRow, action: 'sold' | 'hide' | 'show') => {
+    try {
+      if (workspace.mode !== 'remote') {
+        updatePractice((state) => {
+          const item = state.items.find((entry) => entry.id === row.id);
+          if (!item) return;
+          if (action === 'sold') {
+            item.soldAt = new Date().toISOString();
+            const shop = state.shops.find((entry) => entry.id === state.activeShopId);
+            if (shop) shop.outcomes = [...(shop.outcomes ?? []), 'sold'];
+          }
+          if (action === 'hide') item.hiddenFromPublic = true;
+          if (action === 'show') item.hiddenFromPublic = false;
+        });
+        const stored = loadPractice();
+        setRows((current) =>
+          current.map((entry) => {
+            const next = stored.items.find((item) => item.id === entry.id);
+            if (!next) return entry;
+            return {
+              ...entry,
+              sold_at: next.soldAt,
+              hidden_from_public: next.hiddenFromPublic,
+            };
+          }),
+        );
+        return;
+      }
+      await setItemRailState(row.id, action === 'sold' ? { sold: true } : { hidden: action === 'hide' });
+      setRows((current) =>
+        current.map((entry) =>
+          entry.id === row.id
+            ? {
+                ...entry,
+                sold_at: action === 'sold' ? new Date().toISOString() : entry.sold_at,
+                hidden_from_public: action === 'hide' ? true : action === 'show' ? false : entry.hidden_from_public,
+              }
+            : entry,
+        ),
+      );
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
 
   const exportRows = () => {
     downloadCsv(
@@ -171,6 +220,7 @@ export default function HistoryPage() {
                 <th className="px-3 py-2 font-medium">Rail price</th>
                 <th className="px-3 py-2 font-medium">Online</th>
                 <th className="px-3 py-2 font-medium">Gift Aid</th>
+                <th className="px-3 py-2 font-medium">Public rail</th>
               </tr>
             </thead>
             <tbody>
@@ -194,6 +244,24 @@ export default function HistoryPage() {
                     </span>
                   </td>
                   <td className="px-3 py-2">{row.gift_aid ? row.donor_reference || 'Yes' : 'No'}</td>
+                  <td className="px-3 py-2">
+                    {row.sold_at ? (
+                      <span className="text-gray-500">Sold</span>
+                    ) : (
+                      <span className="flex flex-col items-start gap-1">
+                        <button type="button" className="text-[#1a3d2b] font-medium" onClick={() => void markRow(row, 'sold')}>
+                          Mark sold
+                        </button>
+                        <button
+                          type="button"
+                          className="text-gray-600"
+                          onClick={() => void markRow(row, row.hidden_from_public ? 'show' : 'hide')}
+                        >
+                          {row.hidden_from_public ? 'Show on public rail' : 'Hide from public'}
+                        </button>
+                      </span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

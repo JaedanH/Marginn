@@ -35,6 +35,12 @@ export default function CharityShell({
             <NavLink to="/shop/team" className={linkClass}>
               Team
             </NavLink>
+            <NavLink to="/shop/reservations" className={linkClass}>
+              Holds
+            </NavLink>
+            <NavLink to="/shop/insights" className={linkClass}>
+              Insights
+            </NavLink>
             <NavLink to="/pricing" className={linkClass}>
               Plans
             </NavLink>

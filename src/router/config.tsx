@@ -34,6 +34,12 @@ import PartnerProtectedRoute from '../components/feature/PartnerProtectedRoute';
 import WaitlistPage from '../pages/waitlist/page';
 import PartnerPage from '../pages/partner/page';
 import SharedScanPage from '../pages/share/scan-page';
+import BrowsePage from '../pages/browse/page';
+import BrowseItemPage from '../pages/browse/item-page';
+import SavedSearchesPage from '../pages/browse/saved-page';
+import ResellerProPage from '../pages/browse/reseller-pro-page';
+import ReservationsPage from '../pages/charity/ReservationsPage';
+import InsightsPage from '../pages/charity/InsightsPage';
 
 function HomeRoute() {
   const { loading } = useAuth();
@@ -62,7 +68,7 @@ function ComingSoonGateLayout() {
       '/auth',
     ]);
     const path = location.pathname;
-    if (!allowed.has(path) && !path.startsWith('/share/') && !path.startsWith('/shop')) {
+    if (!allowed.has(path) && !path.startsWith('/share/') && !path.startsWith('/shop') && !path.startsWith('/browse') && path !== '/reseller-pro') {
       return <Navigate to="/waitlist" replace />;
     }
   }
@@ -75,10 +81,16 @@ const routes: RouteObject[] = [
     element: <ComingSoonGateLayout />,
     children: [
       { path: '/', element: <HomeRoute /> },
+      { path: '/browse', element: <BrowsePage /> },
+      { path: '/browse/saved', element: <SavedSearchesPage /> },
+      { path: '/browse/:itemId', element: <BrowseItemPage /> },
+      { path: '/reseller-pro', element: <ResellerProPage /> },
       { path: '/shop', element: <FloorPage /> },
       { path: '/shop/history', element: <CharityHistoryPage /> },
       { path: '/shop/shops', element: <CharityShopsPage /> },
       { path: '/shop/team', element: <CharityTeamPage /> },
+      { path: '/shop/reservations', element: <ReservationsPage /> },
+      { path: '/shop/insights', element: <InsightsPage /> },
       {
         path: '/shop/setup',
         element: (

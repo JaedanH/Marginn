@@ -24,6 +24,7 @@ export interface CharityIdentification {
   brand: string;
   style: string;
   condition: ShopCondition | null;
+  sizeLabel: string;
   itemType: string;
   note: string;
   liveOnlineValueGbp: number | null;
@@ -38,6 +39,7 @@ function unavailable(note: string): CharityIdentification {
     brand: '',
     style: '',
     condition: null,
+    sizeLabel: '',
     itemType: '',
     note,
     liveOnlineValueGbp: null,
@@ -84,6 +86,7 @@ export function identificationFromAnalysePayload(
   const ai = (data.ai && typeof data.ai === 'object' ? data.ai : data) as Record<string, unknown>;
   const brand = cleanText(ai.brand_name ?? data.brand_name);
   const style = cleanText(ai.style);
+  const sizeLabel = cleanText(ai.size_label);
   const itemType = cleanText(ai.item_type);
   const categoryHint = cleanText(ai.category);
   const category = categoryFromItemType(itemType, categoryHint);
@@ -107,6 +110,7 @@ export function identificationFromAnalysePayload(
     brand,
     style,
     condition,
+    sizeLabel,
     itemType,
     note: parts.join(' '),
     liveOnlineValueGbp,

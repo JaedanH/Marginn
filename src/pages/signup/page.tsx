@@ -82,8 +82,14 @@ export default function SignUpPage() {
       if (newUserId) {
         await handleReferral(newUserId);
       }
-      showToast('Welcome to Marginn. Set up your shop to start pricing.');
-      navigate('/shop/setup');
+      const next = new URLSearchParams(window.location.search).get('next');
+      if (next && next.startsWith('/browse')) {
+        showToast('Account ready. Your saved searches stay on this login.');
+        navigate(next);
+      } else {
+        showToast('Welcome to Marginn. Set up your shop to start pricing.');
+        navigate('/shop/setup');
+      }
     }
   };
 

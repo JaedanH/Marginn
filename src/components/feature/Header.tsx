@@ -40,6 +40,7 @@ export default function Header() {
             <a href="/#how" className="hover:text-black">How it works</a>
             <a href="/#pricing" className="hover:text-black">Pricing</a>
             <Link to="/shop" className="hover:text-black">Pricing floor</Link>
+            <Link to="/browse" className="hover:text-black">Live rail</Link>
           </nav>
           <div className="flex items-center gap-3">
             {charityPlan && (

@@ -10,6 +10,7 @@ export const BROWSER_ALLOWED_ORIGINS = [
   "https://marginn.co.uk",
   "https://www.marginn.co.uk",
   "http://localhost:5173",
+  "http://localhost:3000",
 ] as const;
 
 export type BrowserAllowedOrigin = (typeof BROWSER_ALLOWED_ORIGINS)[number];

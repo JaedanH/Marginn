@@ -23,7 +23,8 @@ export default function SignInPage() {
     if (err) {
       setError(err.includes('Invalid login') ? 'Incorrect email or password' : err);
     } else {
-      navigate('/shop');
+      const next = new URLSearchParams(window.location.search).get('next');
+      navigate(next && next.startsWith('/browse') ? next : '/shop');
     }
   };
 
