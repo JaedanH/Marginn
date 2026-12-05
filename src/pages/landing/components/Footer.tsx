@@ -8,14 +8,14 @@ export default function Footer() {
           <div>
             <h3 className="text-xl font-bold mb-4">Marginn</h3>
             <p className="text-white/60">
-              AI-powered resale analytics for smart sellers.
+              Shop-floor pricing for UK charity shops. Clothes stay in circulation.
             </p>
           </div>
           
           <div>
             <h4 className="font-semibold mb-4">Product</h4>
             <ul className="space-y-2 text-white/60">
-              <li><Link to="/scan" className="hover:text-white cursor-pointer">Features</Link></li>
+              <li><Link to="/shop" className="hover:text-white cursor-pointer">Pricing floor</Link></li>
               <li><Link to="/pricing" className="hover:text-white cursor-pointer">Pricing</Link></li>
               <li><Link to="/contact" className="hover:text-white cursor-pointer">API</Link></li>
             </ul>
@@ -26,7 +26,8 @@ export default function Footer() {
             <ul className="space-y-2 text-white/60">
               <li><Link to="/about" className="hover:text-white cursor-pointer">About</Link></li>
               <li><Link to="/status" className="hover:text-white cursor-pointer">Status</Link></li>
-              <li><Link to="/impact" className="hover:text-white cursor-pointer">Impact</Link></li>
+              <li><Link to="/#impact" className="hover:text-white cursor-pointer">Impact</Link></li>
+              <li><Link to="/reseller" className="hover:text-white cursor-pointer">Previous reseller tools</Link></li>
               <li><Link to="/contact" className="hover:text-white cursor-pointer">Contact</Link></li>
             </ul>
           </div>

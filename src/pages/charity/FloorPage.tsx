@@ -1,0 +1,726 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import CharityShell from './CharityShell';
+import PriceTickets, { type PriceTicket } from './PriceTickets';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
+import { edgeFunctionAuthHeaders } from '../../supabaseClient';
+import { supabaseFunctionUrl } from '../../lib/supabaseFunctions';
+import { useCharityWorkspace } from '../../charity/useCharityWorkspace';
+import { identifyPhotos } from '../../charity/scan/pipeline';
+import { fetchEbayActiveMedian } from '../../charity/scan/ebayBrowse';
+import { quotePrice } from '../../charity/scan/pricing';
+import { BRAND_ACCEPT_CONFIDENCE } from '../../charity/scan/parseLabel';
+import { LOW_CONFIDENCE } from '../../charity/scan/types';
+import type { ScanPhoto } from '../../charity/scan/types';
+import GuidedCapture from './GuidedCapture';
+import type { IdentificationSource } from '../../charity/identifyItem';
+import {
+  CATEGORY_LABELS,
+  CONDITION_LABELS,
+  SHOP_CATEGORIES,
+  SHOP_CONDITIONS,
+  formatGbp,
+  formatGbpPence,
+  giftAidClaimGbp,
+  type ShopCategory,
+  type ShopCondition,
+} from '../../charity/pricingGuide';
+import { endSession, errorText, savePricedItem, startSession } from '../../charity/api';
+import { downloadCsv, pricedItemsToCsv } from '../../charity/csv';
+import { loadPractice, updatePractice, type PracticeItem } from '../../charity/practiceStore';
+
+interface BagItem extends PriceTicket {
+  low: number | null;
+  high: number | null;
+  onlineValueGbp: number | null;
+  /** seed = brand-tier table. ebay-active = Browse API asking prices. */
+  onlineOrigin: 'seed' | 'ebay-active' | 'unavailable';
+  priceSource: 'shop_band' | 'unavailable';
+  identificationSource: IdentificationSource;
+  createdAt: string;
+}
+
+export default function FloorPage() {
+  const workspace = useCharityWorkspace();
+  const { user, session, refreshProfile } = useAuth();
+  const { showToast } = useToast();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const [captureKey, setCaptureKey] = useState(0);
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [category, setCategory] = useState<ShopCategory | ''>('');
+  const [condition, setCondition] = useState<ShopCondition | ''>('');
+  const [brand, setBrand] = useState('');
+  const [style, setStyle] = useState('');
+  const [sizeLabel, setSizeLabel] = useState('');
+  const [giftAid, setGiftAid] = useState(false);
+  const [donorOptIn, setDonorOptIn] = useState(false);
+  const [donorReference, setDonorReference] = useState('');
+  const [liveValue, setLiveValue] = useState<number | null>(null);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [photoWasRead, setPhotoWasRead] = useState(false);
+  const [idNote, setIdNote] = useState('Photograph the front, the brand label, and the care label. Then confirm anything highlighted.');
+  const [conf, setConf] = useState<Record<string, number>>({});
+  const [rawOcr, setRawOcr] = useState('');
+  const [ebayMedian, setEbayMedian] = useState<number | null>(null);
+  const [ebayCount, setEbayCount] = useState(0);
+  const [railRatio, setRailRatio] = useState(0.4);
+  const [sendThreshold, setSendThreshold] = useState(10);
+  const [identifying, setIdentifying] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [bag, setBag] = useState<BagItem[]>([]);
+  const [sessionLabel, setSessionLabel] = useState('This bag');
+  const [remoteSessionId, setRemoteSessionId] = useState<string | null>(null);
+  const [practiceShopName, setPracticeShopName] = useState('Practice shop');
+  const [printJob, setPrintJob] = useState<PriceTicket[] | null>(null);
+
+  useEffect(() => {
+    if (workspace.mode === 'practice' || workspace.mode === 'offline') {
+      const stored = loadPractice();
+      setSessionLabel(stored.sessionLabel);
+      const practiceShop = stored.shops.find((shop) => shop.id === stored.activeShopId);
+      setPracticeShopName(practiceShop?.name ?? 'Practice shop');
+      setRailRatio(practiceShop?.railRatio ?? 0.4);
+      setSendThreshold(practiceShop?.sendOnlineThresholdGbp ?? 10);
+      setBag(stored.items.filter((item) => item.shopId === stored.activeShopId).map(toBagItem));
+    }
+  }, [workspace.mode]);
+
+  useEffect(() => {
+    if (!printJob?.length) return;
+    window.print();
+    setPrintJob(null);
+  }, [printJob]);
+
+  useEffect(() => {
+    const paymentSuccess = searchParams.get('payment_success');
+    const sessionId = searchParams.get('session_id');
+    const plan = searchParams.get('plan');
+    if (paymentSuccess !== '1' || !sessionId) return;
+    navigate('/shop', { replace: true });
+
+    const verify = async () => {
+      try {
+        const headers = await edgeFunctionAuthHeaders({ session });
+        const res = await fetch(supabaseFunctionUrl('stripe-success'), {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ session_id: sessionId }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error ?? 'Payment verification failed');
+        await refreshProfile();
+        await workspace.refresh();
+        showToast(plan === 'charity_shop' ? 'Shop plan is active' : 'Plan activated', 'success');
+      } catch (err) {
+        showToast(errorText(err), 'error');
+      }
+    };
+    void verify();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const quote = useMemo(
+    () => quotePrice({
+      category,
+      condition,
+      brand,
+      brandConfirmed: brand.trim().length > 0 && (conf.brand ?? 0) >= BRAND_ACCEPT_CONFIDENCE,
+      ebayActiveMedianGbp: ebayMedian,
+      ebayCount,
+      railRatio: workspace.activeShop?.rail_ratio ?? railRatio,
+      sendOnlineThresholdGbp: workspace.activeShop?.send_online_threshold_gbp ?? sendThreshold,
+    }),
+    [category, condition, brand, conf.brand, ebayMedian, ebayCount, railRatio, sendThreshold, workspace.activeShop],
+  );
+  const advice = {
+    suggestedPriceGbp: quote.railGbp,
+    lowGbp: quote.railGbp,
+    highGbp: quote.premiumGbp,
+    priceSource: quote.railGbp == null ? 'unavailable' as const : 'shop_band' as const,
+    priceGuideLabel: quote.label,
+    sellOnline: quote.sendOnline,
+    onlineReason: quote.sendOnline ? 'live_value' as const : null,
+    onlineValueGbp: quote.onlineValueGbp,
+    onlineValueSource: quote.onlineOrigin === 'ebay-active' ? 'live' as const : 'unavailable' as const,
+    onlineNote: quote.label,
+  };
+
+  const source: IdentificationSource = photoWasRead ? 'analyse-item' : category ? 'staff' : 'unavailable';
+  const ready = Boolean(category && condition && advice.priceSource === 'shop_band');
+  const claim = giftAid ? giftAidClaimGbp(advice.suggestedPriceGbp) : null;
+  const shopName = workspace.mode === 'remote' ? (workspace.activeShop?.name ?? 'Your shop') : practiceShopName;
+
+  const currentTicket = (): PriceTicket | null => {
+    if (!category || !condition) return null;
+    return {
+      id: 'current',
+      category,
+      brand: brand.trim(),
+      style: style.trim(),
+      condition,
+      price: advice.suggestedPriceGbp,
+      sendOnline: advice.sellOnline,
+      giftAid,
+      donorReference: donorReference.trim(),
+    };
+  };
+
+  const onFile = (next: File | null) => {
+    if (!next) return;
+    if (!next.type.startsWith('image/')) {
+      showToast('Choose a photo', 'error');
+      return;
+    }
+    if (next.size > 10 * 1024 * 1024) {
+      showToast('Photo must be under 10MB', 'error');
+      return;
+    }
+    setFile(next);
+    setPhotoWasRead(false);
+    setLiveValue(null);
+    setImageUrl(null);
+    setIdNote('Photo ready. Confirm the category and condition. Change anything that looks wrong.');
+    const reader = new FileReader();
+    reader.onload = () => setPreview(typeof reader.result === 'string' ? reader.result : null);
+    reader.readAsDataURL(next);
+  };
+
+  const identify = async (shots: ScanPhoto[], clip = false) => {
+    setIdentifying(true);
+    setIdNote('Reading the label with Tesseract, then classifying the front photo with CLIP if it loads.');
+    try {
+      const result = await identifyPhotos(shots, { clip });
+      setPhotoWasRead(true);
+      if (result.category.value) setCategory(result.category.value);
+      setBrand(result.brand.value);
+      setRawOcr(result.rawOcr);
+      if (result.sizeLabel.value) setSizeLabel(result.sizeLabel.value);
+      if (result.style.value) setStyle(result.style.value);
+      setConf({
+        category: result.category.confidence,
+        brand: result.brand.confidence,
+        size: result.sizeLabel.confidence,
+        material: result.material.confidence,
+        condition: result.condition.confidence,
+      });
+      const query = [result.brand.value, result.category.value].filter(Boolean).join(' ');
+      const ebay = await fetchEbayActiveMedian(query);
+      setEbayMedian(ebay.medianGbp);
+      setEbayCount(ebay.count);
+      setIdNote(`${result.note} ${ebay.note}`.trim());
+      const front = shots.find((shot) => shot.role === 'front');
+      if (front) {
+        const reader = new FileReader();
+        reader.onload = () => setPreview(typeof reader.result === 'string' ? reader.result : null);
+        reader.readAsDataURL(front.file);
+        setFile(front.file);
+      }
+    } catch (err) {
+      setIdNote(err instanceof Error ? err.message : 'The open-model read failed. Choose the category yourself. No price was invented from a failed read.');
+    } finally {
+      setIdentifying(false);
+    }
+  };
+
+  const resetItem = () => {
+    setFile(null);
+    setPreview(null);
+    setCategory('');
+    setCondition('');
+    setBrand('');
+    setRawOcr('');
+    setStyle('');
+    setSizeLabel('');
+    setGiftAid(false);
+    setDonorReference('');
+    setLiveValue(null);
+    setImageUrl(null);
+    setPhotoWasRead(false);
+    setDonorOptIn(false);
+    setConf({});
+    setEbayMedian(null);
+    setEbayCount(0);
+    setCaptureKey((key) => key + 1);
+    setIdNote('Next item. Photo, confirm, print.');
+    if (fileRef.current) fileRef.current.value = '';
+  };
+
+  const addToBag = async () => {
+    if (!category || !condition || advice.priceSource !== 'shop_band') {
+      showToast('Confirm a category and condition first', 'error');
+      return;
+    }
+    setSaving(true);
+    const local: BagItem = {
+      id: crypto.randomUUID(),
+      category,
+      brand: brand.trim(),
+      style: style.trim(),
+      condition,
+      price: advice.suggestedPriceGbp,
+      low: advice.lowGbp,
+      high: advice.highGbp,
+      sendOnline: advice.sellOnline,
+      giftAid,
+      donorReference: donorReference.trim(),
+      onlineValueGbp: advice.onlineValueGbp,
+      onlineOrigin: quote.onlineOrigin,
+      priceSource: advice.priceSource,
+      identificationSource: source,
+      createdAt: new Date().toISOString(),
+    };
+
+    try {
+      if (workspace.mode === 'remote' && workspace.activeShop && workspace.organisation && user) {
+        let sessionId = remoteSessionId;
+        if (!sessionId) {
+          sessionId = await startSession({
+            organisationId: workspace.organisation.id,
+            shopId: workspace.activeShop.id,
+            userId: user.id,
+            label: sessionLabel,
+          });
+          setRemoteSessionId(sessionId);
+        }
+        local.id = await savePricedItem({
+          organisationId: workspace.organisation.id,
+          shopId: workspace.activeShop.id,
+          sessionId,
+          userId: user.id,
+          category,
+          brand: local.brand,
+          style: local.style,
+          condition,
+          suggestedPriceGbp: advice.suggestedPriceGbp,
+          lowGbp: advice.lowGbp,
+          highGbp: advice.highGbp,
+          priceSource: advice.priceSource,
+          sellOnline: advice.sellOnline,
+          onlineReason: advice.onlineReason,
+          onlineValueGbp: advice.onlineValueGbp,
+          onlineValueSource: advice.onlineValueSource,
+          identificationSource: source,
+          giftAid,
+          donorReference,
+          sizeLabel: sizeLabel.trim(),
+          imageUrl,
+        });
+        setBag((current) => [local, ...current]);
+      } else {
+        const stored = updatePractice((state) => {
+          state.sessionLabel = sessionLabel;
+          state.items.unshift({
+            id: local.id,
+            shopId: state.activeShopId,
+            category,
+            brand: local.brand,
+            style: local.style,
+            condition,
+            suggestedPriceGbp: advice.suggestedPriceGbp,
+            lowGbp: advice.lowGbp,
+            highGbp: advice.highGbp,
+            priceSource: advice.priceSource,
+            sellOnline: advice.sellOnline,
+            onlineReason: advice.onlineReason,
+            onlineValueGbp: advice.onlineValueGbp,
+            onlineValueSource: advice.onlineValueSource,
+            identificationSource: source,
+            giftAid,
+            donorReference: donorReference.trim(),
+            donorOptIn,
+            sizeLabel: sizeLabel.trim(),
+            hiddenFromPublic: false,
+            soldAt: null,
+            createdAt: local.createdAt,
+          });
+        });
+        setBag(stored.items.filter((item) => item.shopId === stored.activeShopId).map(toBagItem));
+      }
+      resetItem();
+    } catch (err) {
+      showToast(errorText(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const newBag = async () => {
+    if (workspace.mode === 'remote' && remoteSessionId) {
+      try {
+        await endSession(remoteSessionId);
+      } catch (err) {
+        showToast(errorText(err), 'error');
+      }
+    }
+    setRemoteSessionId(null);
+    setBag([]);
+    if (workspace.mode !== 'remote') {
+      updatePractice((state) => {
+        state.items = state.items.filter((item) => item.shopId !== state.activeShopId);
+        state.sessionLabel = 'This bag';
+      });
+    }
+    setSessionLabel('This bag');
+    resetItem();
+  };
+
+  const exportBag = () => {
+    if (bag.length === 0) {
+      showToast('Price an item before exporting', 'error');
+      return;
+    }
+    const csv = pricedItemsToCsv(
+      bag.map((item) => ({
+        createdAt: item.createdAt,
+        shop: shopName,
+        category: CATEGORY_LABELS[item.category],
+        brand: item.brand,
+        style: item.style,
+        condition: CONDITION_LABELS[item.condition],
+        railPriceGbp: item.price,
+        lowGbp: item.low,
+        highGbp: item.high,
+        sendOnline: item.sendOnline,
+        onlineValueGbp: item.onlineValueGbp,
+        giftAid: item.giftAid,
+        donorReference: item.donorReference,
+        priceSource: item.priceSource,
+        identificationSource: item.identificationSource,
+      })),
+    );
+    downloadCsv(`marginn-${sessionLabel.replace(/\s+/g, '-').toLowerCase()}.csv`, csv);
+  };
+
+  const railTotal = bag.reduce((sum, item) => sum + (item.price ?? 0), 0);
+  const onlineCount = bag.filter((item) => item.sendOnline).length;
+
+  return (
+    <CharityShell notice={workspace.notice}>
+      <PriceTickets tickets={printJob ?? []} shopName={shopName} />
+      <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
+        <div>
+          <p className="text-xs uppercase tracking-widest text-[#1a3d2b] font-semibold">Pricing floor</p>
+          <h1 className="text-2xl font-bold mt-1">{shopName}</h1>
+          <p className="text-sm text-gray-600 mt-1">Photo, confirm, print, next item. One shift is enough to learn it.</p>
+        </div>
+        {workspace.mode === 'setup' && (
+          <Link to="/shop/setup" className="bg-[#1a3d2b] text-white text-sm font-semibold px-4 py-2 rounded-md">
+            Set up this charity
+          </Link>
+        )}
+        {workspace.mode === 'remote' && workspace.shops.length > 1 && (
+          <label className="text-sm text-gray-600">
+            Shop
+            <select
+              className="ml-2 border border-gray-300 rounded-md px-2 py-1.5 bg-white"
+              value={workspace.activeShop?.id ?? ''}
+              onChange={(event) => {
+                workspace.setActiveShopId(event.target.value);
+                setBag([]);
+                setRemoteSessionId(null);
+              }}
+            >
+              {workspace.shops.map((shop) => (
+                <option key={shop.id} value={shop.id}>
+                  {shop.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+
+      <ol className="flex flex-wrap gap-2 mb-5 text-xs font-semibold uppercase tracking-wide text-gray-500">
+        <li className="bg-white border border-gray-200 rounded-full px-3 py-1">1 Photo</li>
+        <li className="bg-white border border-gray-200 rounded-full px-3 py-1">2 Confirm</li>
+        <li className="bg-white border border-gray-200 rounded-full px-3 py-1">3 Print</li>
+        <li className="bg-white border border-gray-200 rounded-full px-3 py-1">4 Next item</li>
+      </ol>
+
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-6">
+        <section className="bg-white border border-gray-200 rounded-2xl p-4 sm:p-6">
+          <GuidedCapture key={captureKey} busy={identifying} onPhotos={(shots, options) => void identify(shots, options.clip)} />
+          {preview && (
+            <img src={preview} alt="Front of the donation" className="mt-3 max-h-40 rounded-lg object-contain" />
+          )}
+          <p className="mt-2 text-xs text-gray-500">{photoWasRead ? 'Open-model read — confirm highlighted fields' : 'Not read yet'}</p>
+          <p className="mt-2 text-sm text-gray-600">{idNote}</p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
+            <label className={`text-sm font-medium ${conf.category != null && conf.category < LOW_CONFIDENCE ? 'text-amber-800' : ''}`}>
+              Category {conf.category != null ? `(${Math.round(conf.category * 100)}% confidence)` : ''}
+              <select
+                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5 bg-white text-base"
+                value={category}
+                onChange={(event) => setCategory(event.target.value as ShopCategory | '')}
+              >
+                <option value="">Choose</option>
+                {SHOP_CATEGORIES.map((key) => (
+                  <option key={key} value={key}>
+                    {CATEGORY_LABELS[key]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={`text-sm font-medium ${conf.condition != null && conf.condition < LOW_CONFIDENCE ? 'text-amber-800' : ''}`}>
+              Condition {conf.condition != null && conf.condition < LOW_CONFIDENCE ? '(not read — tap one)' : ''}
+              <select
+                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5 bg-white text-base"
+                value={condition}
+                onChange={(event) => setCondition(event.target.value as ShopCondition | '')}
+              >
+                <option value="">Choose</option>
+                {SHOP_CONDITIONS.map((key) => (
+                  <option key={key} value={key}>
+                    {CONDITION_LABELS[key]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={`text-sm font-medium ${!brand ? 'text-amber-800' : ''}`}>
+              Brand{' '}
+              {brand && (conf.brand ?? 0) >= BRAND_ACCEPT_CONFIDENCE
+                ? `(${Math.round((conf.brand ?? 0) * 100)}% — the word is on the label)`
+                : '(unknown — confirm or leave blank)'}
+              <input
+                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5"
+                value={brand}
+                onChange={(event) => {
+                  setBrand(event.target.value);
+                  setConf((current) => ({ ...current, brand: event.target.value.trim() ? 1 : 0 }));
+                }}
+                placeholder="Unknown"
+              />
+            </label>
+            {rawOcr ? (
+              <p className="sm:col-span-2 text-sm text-gray-600">Label text read: “{rawOcr}”</p>
+            ) : null}
+            <label className="text-sm font-medium">
+              Style
+              <input
+                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5"
+                value={style}
+                onChange={(event) => setStyle(event.target.value)}
+                placeholder="Optional"
+              />
+            </label>
+            <label className="text-sm font-medium">
+              Size
+              <input
+                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5"
+                value={sizeLabel}
+                onChange={(event) => setSizeLabel(event.target.value)}
+                placeholder="If you can read it"
+              />
+            </label>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-xl bg-[#1a3d2b] text-white p-4">
+              <p className="text-xs uppercase tracking-widest text-white/70">Quick-sale rail · about 14 days</p>
+              <p className="text-4xl font-bold mt-1">{advice.suggestedPriceGbp == null ? '—' : formatGbp(advice.suggestedPriceGbp)}</p>
+              <p className="text-sm text-white/80 mt-1">
+                {advice.lowGbp != null && advice.highGbp != null
+                  ? `Range ${formatGbp(advice.lowGbp)} – ${formatGbp(advice.highGbp)}`
+                  : 'Confirm category and condition'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-gray-200 p-4">
+              <p className="text-xs uppercase tracking-widest text-gray-500">
+                {quote.onlineOrigin === 'ebay-active' ? 'eBay active asking price' : quote.onlineOrigin === 'seed' ? 'Seed table estimate' : 'Online figure'}
+              </p>
+              <p className="text-3xl font-bold mt-1">
+                {quote.onlineValueGbp == null ? 'Not available' : formatGbp(quote.onlineValueGbp)}
+              </p>
+              <p className="text-xs text-gray-500 mt-2">
+                {quote.onlineOrigin === 'seed'
+                  ? 'Seed data, not a sold listing. Not shown on the public rail.'
+                  : 'Active listings, not sold prices. Not shown on the public rail.'}
+                {quote.recommendedGbp != null ? ` Quick £${quote.railGbp} · recommended £${quote.recommendedGbp} · premium £${quote.premiumGbp}.` : ''}
+              </p>
+            </div>
+          </div>
+          <p className="text-xs text-gray-500 mt-2">{advice.priceGuideLabel}</p>
+
+          {advice.sellOnline && (
+            <div className="mt-3 rounded-xl border-2 border-amber-400 bg-amber-50 p-4">
+              <p className="font-bold text-amber-950">Send online</p>
+              <p className="text-sm text-amber-950 mt-1">{advice.onlineNote}</p>
+            </div>
+          )}
+          {!advice.sellOnline && <p className="mt-3 text-sm text-gray-600">{advice.onlineNote}</p>}
+
+          <div className="mt-4 rounded-xl bg-gray-50 border border-gray-200 p-4">
+            <label className="flex items-start gap-3 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={giftAid}
+                onChange={(event) => setGiftAid(event.target.checked)}
+              />
+              <span>
+                <span className="font-semibold">Gift Aid</span>
+                <span className="block text-gray-600">
+                  Optional. Eligible donations let the charity claim 25p per £1. This does not change the rail price. This is not an HMRC retail Gift Aid submission.
+                </span>
+              </span>
+            </label>
+            {giftAid && (
+              <label className="mt-3 flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={donorOptIn} onChange={(event) => setDonorOptIn(event.target.checked)} />
+                <span>Donor opts in to one message if this sells. Consent is required. The shop must also turn messages on. Nothing is sent without an email provider key.</span>
+              </label>
+            )}
+            {giftAid && (
+              <div className="mt-3">
+                <label className="text-sm font-medium block">
+                  Donor reference
+                  <input
+                    className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2"
+                    value={donorReference}
+                    maxLength={80}
+                    onChange={(event) => setDonorReference(event.target.value)}
+                    placeholder="Envelope or donor number, if you have one"
+                  />
+                </label>
+                <p className="text-sm text-gray-700 mt-2">
+                  {claim == null
+                    ? 'Confirm a rail price to see the Gift Aid claim.'
+                    : `If this donation is eligible, the claim is ${formatGbpPence(claim)} (25p per £1 of the rail price). The shop confirms eligibility.`}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={!ready}
+              onClick={() => {
+                const ticket = currentTicket();
+                if (ticket) setPrintJob([ticket]);
+              }}
+              className="border border-black text-black font-semibold py-3 rounded-md disabled:opacity-40"
+            >
+              Print ticket
+            </button>
+            <button
+              type="button"
+              onClick={() => void addToBag()}
+              disabled={saving || !ready}
+              className="bg-black text-white font-semibold py-3 rounded-md disabled:opacity-40"
+            >
+              {saving ? 'Saving…' : 'Next item'}
+            </button>
+          </div>
+        </section>
+
+        <aside className="bg-white border border-gray-200 rounded-2xl p-4 sm:p-5 h-fit lg:sticky lg:top-24">
+          <label className="text-sm font-medium block">
+            Bag name
+            <input
+              className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2"
+              value={sessionLabel}
+              onChange={(event) => setSessionLabel(event.target.value)}
+            />
+          </label>
+          <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+            <div>
+              <p className="text-xl font-bold">{bag.length}</p>
+              <p className="text-xs text-gray-500">Items</p>
+            </div>
+            <div>
+              <p className="text-xl font-bold">{formatGbp(railTotal)}</p>
+              <p className="text-xs text-gray-500">Rail total</p>
+            </div>
+            <div>
+              <p className="text-xl font-bold">{onlineCount}</p>
+              <p className="text-xs text-gray-500">Send online</p>
+            </div>
+          </div>
+          <ul className="mt-4 divide-y divide-gray-100 max-h-80 overflow-auto">
+            {bag.length === 0 && <li className="py-6 text-sm text-gray-500">Nothing priced in this bag yet.</li>}
+            {bag.map((item) => (
+              <li key={item.id} className="py-3">
+                <div className="flex justify-between gap-3">
+                  <div>
+                    <p className="font-medium text-sm">
+                      {CATEGORY_LABELS[item.category]}
+                      {item.brand ? ` · ${item.brand}` : ''}
+                    </p>
+                    <p className="text-xs text-gray-500">
+                      {CONDITION_LABELS[item.condition]}
+                      {item.giftAid ? ' · Gift Aid' : ''}
+                    </p>
+                  </div>
+                  <p className="font-semibold text-sm">{item.price == null ? '—' : formatGbp(item.price)}</p>
+                </div>
+                {item.sendOnline && (
+                  <p className="text-xs font-semibold text-amber-800 mt-1">
+                    Send online · {onlineBagText(item)}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 grid gap-2">
+            <button
+              type="button"
+              disabled={bag.length === 0}
+              onClick={() => setPrintJob(bag.map((item) => ({ ...item })))}
+              className="w-full border border-gray-300 rounded-md py-2 text-sm font-medium disabled:opacity-40"
+            >
+              Print tickets for this bag
+            </button>
+            <button
+              type="button"
+              disabled={bag.length === 0}
+              onClick={exportBag}
+              className="w-full border border-gray-300 rounded-md py-2 text-sm font-medium disabled:opacity-40"
+            >
+              Download CSV for the till
+            </button>
+            <button type="button" onClick={() => void newBag()} className="w-full border border-gray-300 rounded-md py-2 text-sm font-medium">
+              Start a new bag
+            </button>
+          </div>
+          <p className="text-xs text-gray-500 mt-3">
+            The CSV is for tills you already use, such as Cybertill, Kudos, or Tengo. Marginn does not take payment.
+          </p>
+        </aside>
+      </div>
+    </CharityShell>
+  );
+}
+
+function onlineBagText(item: BagItem): string {
+  if (item.onlineValueGbp == null) return 'online price not available';
+  if (item.onlineOrigin === 'ebay-active') return `${formatGbp(item.onlineValueGbp)} from eBay asking prices`;
+  return `${formatGbp(item.onlineValueGbp)} seed estimate, not a sold listing`;
+}
+
+function toBagItem(item: PracticeItem): BagItem {
+  return {
+    id: item.id,
+    category: item.category,
+    brand: item.brand,
+    style: item.style,
+    condition: item.condition,
+    price: item.suggestedPriceGbp,
+    low: item.lowGbp,
+    high: item.highGbp,
+    sendOnline: item.sellOnline,
+    giftAid: item.giftAid ?? false,
+    donorReference: item.donorReference ?? '',
+    onlineValueGbp: item.onlineValueGbp,
+    onlineOrigin: item.onlineValueSource === 'live' ? 'ebay-active' : item.onlineValueGbp != null ? 'seed' : 'unavailable',
+    priceSource: item.priceSource,
+    identificationSource: item.identificationSource,
+    createdAt: item.createdAt,
+  };
+}

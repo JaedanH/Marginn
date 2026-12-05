@@ -23,7 +23,8 @@ export default function SignInPage() {
     if (err) {
       setError(err.includes('Invalid login') ? 'Incorrect email or password' : err);
     } else {
-      navigate('/dashboard');
+      const next = new URLSearchParams(window.location.search).get('next');
+      navigate(next && next.startsWith('/browse') ? next : '/shop');
     }
   };
 
@@ -47,7 +48,7 @@ export default function SignInPage() {
           {/* Header */}
           <div className="mb-8">
             <h1 className="text-3xl font-bold text-gray-900 mb-2">Welcome back</h1>
-            <p className="text-gray-500 text-sm">Sign in to continue scanning</p>
+            <p className="text-gray-500 text-sm">Sign in to price donations on the shop floor</p>
           </div>
 
           {/* Form */}

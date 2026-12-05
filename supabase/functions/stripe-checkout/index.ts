@@ -14,6 +14,8 @@ const STRIPE_CHECKOUT_KEYS = [
   "user_email",
   "success_url",
   "cancel_url",
+  "organisation_id",
+  "shop_seats",
 ] as const;
 
 /** Amounts in minor units (pence). Plan ids must match profiles.plan / stripe-success / frontend. */
@@ -45,6 +47,21 @@ const PLAN_CONFIG: Record<string, { amount: number; currency: string; name: stri
     mode: "subscription",
     interval: "month",
   },
+  charity_shop: {
+    amount: 2900,
+    currency: "gbp",
+    name: "Marginn shop — unlimited pricing",
+    mode: "subscription",
+    interval: "month",
+  },
+  /** £3.99/month. Checkout is refused unless STRIPE_SECRET_KEY is sk_test_. */
+  reseller_pro: {
+    amount: 399,
+    currency: "gbp",
+    name: "Reseller Pro — £3.99/month",
+    mode: "subscription",
+    interval: "month",
+  },
 };
 
 serve(
@@ -72,6 +89,9 @@ serve(
     const user_email = body.user_email;
     const success_url = body.success_url;
     const cancel_url = body.cancel_url;
+    const organisation_id = body.organisation_id;
+    const seatsRaw = Number(body.shop_seats);
+    const shopSeats = Number.isFinite(seatsRaw) ? Math.min(50, Math.max(1, Math.round(seatsRaw))) : 1;
 
     if (typeof plan !== "string" || !plan.trim()) {
       return jsonResponse(req, { error: "plan is required" }, 400);
@@ -95,6 +115,11 @@ serve(
     if (!planConfig) {
       return jsonResponse(req, { error: `Unknown plan: ${plan}` }, 400);
     }
+    if (plan === "reseller_pro" && !stripeKey.startsWith("sk_test_")) {
+      return jsonResponse(req, {
+        error: "Reseller Pro billing is Stripe test mode only. No live charge was made.",
+      }, 400);
+    }
 
     const params = new URLSearchParams();
     params.append("mode", planConfig.mode);
@@ -104,8 +129,14 @@ serve(
     params.append("cancel_url", cancel_url as string);
     params.append("metadata[user_id]", user_id);
     params.append("metadata[plan]", plan);
+    if (plan === "charity_shop") {
+      params.append("metadata[shop_seats]", String(shopSeats));
+      if (typeof organisation_id === "string" && organisation_id.trim()) {
+        params.append("metadata[organisation_id]", organisation_id.trim());
+      }
+    }
 
-    params.append("line_items[0][quantity]", "1");
+    params.append("line_items[0][quantity]", plan === "charity_shop" ? String(shopSeats) : "1");
     params.append("line_items[0][price_data][currency]", planConfig.currency);
     params.append("line_items[0][price_data][product_data][name]", planConfig.name);
     params.append("line_items[0][price_data][unit_amount]", String(planConfig.amount));

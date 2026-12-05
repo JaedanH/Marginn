@@ -60,8 +60,8 @@ export default function SignUpPage() {
     }
 
     if (honeypotWebsite.trim()) {
-      showToast('Welcome to Marginn — your 5 free scans are ready');
-      navigate('/dashboard');
+      showToast('Welcome to Marginn');
+      navigate('/shop');
       return;
     }
 
@@ -82,8 +82,14 @@ export default function SignUpPage() {
       if (newUserId) {
         await handleReferral(newUserId);
       }
-      showToast('Welcome to Marginn — your 5 free scans are ready');
-      navigate('/dashboard');
+      const next = new URLSearchParams(window.location.search).get('next');
+      if (next && next.startsWith('/browse')) {
+        showToast('Account ready. Your saved searches stay on this login.');
+        navigate(next);
+      } else {
+        showToast('Welcome to Marginn. Set up your shop to start pricing.');
+        navigate('/shop/setup');
+      }
     }
   };
 
@@ -118,7 +124,7 @@ export default function SignUpPage() {
           <div className="mb-8">
             <h1 className="text-3xl font-bold text-gray-900 mb-2">Create your account</h1>
             <p className="text-gray-500 text-sm">
-              Start with <strong className="text-gray-900">5 free scans</strong> — no credit card needed
+              Free pilot for one shop. Unlimited pricing, no card.
             </p>
           </div>
 

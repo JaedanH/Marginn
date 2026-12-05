@@ -116,6 +116,7 @@ const ANALYSE_ITEM_BODY_KEYS = [
   "partner_shop_id",
   "partnerShopId",
   "images",
+  "charity_floor",
 ] as const;
 
 /** Same multipliers as `src/pages/scan/page.tsx` — used when live eBay median is missing. */
@@ -915,8 +916,9 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     };
   }
 
+  const charityFloor = body.charity_floor === true;
   const canTryScanInsert = supabaseUrl && (serviceKey || anonKey);
-  const shouldPersistScan = Boolean(insertUserId);
+  const shouldPersistScan = Boolean(insertUserId) && !charityFloor;
   let scanPersist:
     | { ok: true }
     | { ok: false; skipped: true; reason: string }
@@ -926,6 +928,8 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
   if (!canTryScanInsert) {
     console.error("CRITICAL: Supabase URL or public key missing — scan row not persisted");
     scanPersist = { ok: false, skipped: true, reason: "missing_supabase_url_or_anon_key" };
+  } else if (charityFloor) {
+    scanPersist = { ok: false, skipped: true, reason: "charity_floor" };
   } else if (!shouldPersistScan) {
     console.warn(
       "Skipping scans insert: could not resolve user_id (Bearer JWT sub / getUser / body user_id with service role).",
@@ -1024,7 +1028,7 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     }
   }
 
-  if (cacheListings.length > 0 && supabaseUrl && (serviceKey || insertUserId)) {
+  if (!charityFloor && cacheListings.length > 0 && supabaseUrl && (serviceKey || insertUserId)) {
     const rows = cacheListings.map((l) => ({
       scan_id: scanId,
       platform: l.platform,

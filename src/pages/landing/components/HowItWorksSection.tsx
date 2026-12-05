@@ -1,47 +1,37 @@
-
 export default function HowItWorksSection() {
   const steps = [
     {
       icon: 'ri-camera-line',
-      title: 'Upload a photo',
-      description: 'Take or upload a photo of any clothing item you want to analyze'
+      title: 'Photograph it',
+      description: 'One photo on the shop floor. A volunteer can learn the whole loop in a single shift.',
     },
     {
-      icon: 'ri-search-eye-line',
-      title: 'We identify the product',
-      description: 'Our AI recognizes the brand, style, and key details of your item'
+      icon: 'ri-check-line',
+      title: 'Confirm what it is',
+      description: 'Category, brand, style, and condition. Correct anything that looks wrong before the price is used.',
     },
     {
-      icon: 'ri-line-chart-line',
-      title: 'We show resale and retail prices',
-      description: 'Get instant pricing data from Vinted, Depop, and other marketplaces'
-    }
+      icon: 'ri-price-tag-3-line',
+      title: 'Print the ticket and move on',
+      description: 'A rail price for about two weeks, a separate online estimate, and a send-online flag. Print the label, then the next item.',
+    },
   ];
 
   return (
-    <section className="py-24 bg-gray-50">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="text-center mb-16">
-          <h2 className="text-4xl font-bold text-black mb-4">
-            How it works
-          </h2>
-          <p className="text-xl text-gray-600 max-w-2xl mx-auto">
-            Get instant resale insights in three simple steps
-          </p>
-        </div>
-        
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-          {steps.map((step, index) => (
-            <div key={index} className="text-center">
-              <div className="w-16 h-16 text-white rounded-full flex items-center justify-center mx-auto mb-6" style={{ backgroundColor: '#1a3d2b' }}>
-                <i className={`${step.icon} text-2xl`}></i>
+    <section id="how" className="py-20 bg-gray-50">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6">
+        <h2 className="text-3xl font-bold text-center">Built for the rail, not for listing sites</h2>
+        <p className="text-center text-gray-600 mt-3 max-w-2xl mx-auto">
+          Other tools post stock to marketplaces. Marginn is for the person holding the donation, so prices are quicker and more consistent from one volunteer to the next.
+        </p>
+        <div className="grid md:grid-cols-3 gap-8 mt-12">
+          {steps.map((step) => (
+            <div key={step.title}>
+              <div className="w-12 h-12 rounded-full text-white flex items-center justify-center mb-4" style={{ backgroundColor: '#1a3d2b' }}>
+                <i className={`${step.icon} text-xl`} />
               </div>
-              <h3 className="text-xl font-semibold text-black mb-3">
-                {step.title}
-              </h3>
-              <p className="text-gray-600 leading-relaxed">
-                {step.description}
-              </p>
+              <h3 className="text-lg font-semibold">{step.title}</h3>
+              <p className="text-gray-600 mt-2 text-sm leading-relaxed">{step.description}</p>
             </div>
           ))}
         </div>
