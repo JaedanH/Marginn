@@ -1,3 +1,9 @@
+/**
+ * UNUSED legacy mock from the Readdy export.
+ * The prices in handleAnalyze (Nike / Air Jordan and the platform averages)
+ * are invented. The charity floor does not import this file.
+ * The live path is analyse-item, via src/charity/identifyItem.ts.
+ */
 import { useState, useRef } from 'react';
 import { IdentifiedItem } from '../page';
 

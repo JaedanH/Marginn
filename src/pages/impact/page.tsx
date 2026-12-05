@@ -110,10 +110,10 @@ export default function ImpactPage() {
               Environmental Impact
             </span>
             <h1 className="text-5xl md:text-6xl font-extrabold leading-tight mb-6">
-              Every flip fights<br />fashion waste.
+              Priced donations stay<br />out of landfill.
             </h1>
             <p className="text-lg text-gray-300 max-w-xl mx-auto leading-relaxed">
-              Marginn turns resale decisions into environmental action — one scan at a time.
+              Consistent shop prices help donated clothes find a second owner.
             </p>
           </div>
         </section>

@@ -68,7 +68,7 @@ function BiggerPictureSection() {
           Every item resold instead of thrown away saves approximately <strong className="text-white">22kg of CO₂</strong> — equivalent to driving 55 miles.
         </p>
         <p className="text-gray-300 text-lg leading-relaxed mb-10">
-          We built a tool that makes resellers money and happens to be good for the planet.
+          Marginn helps charity shops price donations so clothes are sold and worn again.
         </p>
 
         <div className="grid grid-cols-2 gap-6 mb-10">
@@ -105,10 +105,10 @@ export default function AboutPage() {
           <div className="max-w-3xl mx-auto px-6 text-center">
             <p className="text-sm uppercase tracking-widest text-gray-400 mb-4 font-medium">About Marginn</p>
             <h1 className="text-5xl font-bold leading-tight mb-6">
-              Built for resellers who are tired of guessing.
+              Built for charity shops who are tired of guessing.
             </h1>
             <p className="text-lg text-gray-400 leading-relaxed">
-              Every charity shop visit is a decision — buy it or leave it. We built a tool that makes that decision instant and accurate.
+              A volunteer should be able to price a donation in one pass: photo, confirm, print, next item.
             </p>
           </div>
         </section>
@@ -120,7 +120,7 @@ export default function AboutPage() {
               <div>
                 <h2 className="text-3xl font-bold text-black mb-5">What Marginn does</h2>
                 <p className="text-gray-600 text-lg leading-relaxed mb-5">
-                  Upload a photo. Marginn checks resale prices across Vinted, Depop and eBay and tells you exactly what it's worth and what you should pay for it.
+                  Photograph a donation. Marginn suggests a rail price for about two weeks, and a separate online estimate when a piece should be sent online instead.
                 </p>
                 <p className="text-gray-600 text-lg leading-relaxed">
                   No more guessing. No more leaving money on the table. Just a clear, instant answer.
@@ -142,16 +142,16 @@ export default function AboutPage() {
           <div className="max-w-4xl mx-auto px-6">
             <div className="grid grid-cols-3 gap-8 text-center">
               <div>
-                <p className="text-4xl font-extrabold text-black mb-1">124</p>
-                <p className="text-sm text-gray-500 font-medium">Brands in database</p>
+                <p className="text-4xl font-extrabold text-black mb-1">£</p>
+                <p className="text-sm text-gray-500 font-medium">Rail prices in pounds</p>
               </div>
               <div>
-                <p className="text-4xl font-extrabold text-black mb-1">3</p>
-                <p className="text-sm text-gray-500 font-medium">Platforms checked</p>
+                <p className="text-4xl font-extrabold text-black mb-1">2</p>
+                <p className="text-sm text-gray-500 font-medium">Rail price and online estimate</p>
               </div>
               <div>
                 <p className="text-4xl font-extrabold text-black mb-1">UK</p>
-                <p className="text-sm text-gray-500 font-medium">Built for UK resellers</p>
+                <p className="text-sm text-gray-500 font-medium">Built for UK charity shops</p>
               </div>
             </div>
           </div>

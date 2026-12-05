@@ -102,6 +102,43 @@ export async function applyPaidCheckoutFromSession(
         stripe_subscription_id: subscriptionId,
       };
       if (customerId) update.stripe_customer_id = customerId;
+    } else if (plan === "charity_shop") {
+      const seatsRaw = Number(metadata.shop_seats);
+      const seats = Number.isFinite(seatsRaw) ? Math.min(50, Math.max(1, Math.round(seatsRaw))) : 1;
+      update = {
+        plan: "charity_shop",
+        scans_limit: 9999,
+        scans_used_this_month: 0,
+        stripe_subscription_id: subscriptionId,
+        charity_shop_seats: seats,
+      };
+      if (customerId) update.stripe_customer_id = customerId;
+
+      const organisationId = metadata.organisation_id;
+      if (organisationId) {
+        const { data: adminRow, error: adminErr } = await supabase
+          .from("charity_memberships")
+          .select("id")
+          .eq("organisation_id", organisationId)
+          .eq("user_id", userId)
+          .eq("role", "chain_admin")
+          .eq("status", "active")
+          .maybeSingle();
+        if (adminErr) throw new Error(`Shop billing check failed: ${adminErr.message}`);
+        if (!adminRow) throw new Error("Only a charity admin can attach this payment to a shop");
+
+        const orgUpdate: Record<string, unknown> = {
+          plan: "charity_shop",
+          paid_shop_seats: seats,
+          stripe_subscription_id: subscriptionId,
+        };
+        if (customerId) orgUpdate.stripe_customer_id = customerId;
+        const { error: orgErr } = await supabase
+          .from("charity_organisations")
+          .update(orgUpdate)
+          .eq("id", organisationId);
+        if (orgErr) throw new Error(`Shop plan update failed: ${orgErr.message}`);
+      }
     } else {
       throw new Error(`Unsupported plan: ${plan}`);
     }

@@ -10,7 +10,7 @@ export default function Footer() {
               Marginn
             </h3>
             <p className="text-gray-300 mb-4 max-w-md">
-              AI-powered resale analytics that helps you identify clothing items and discover profitable opportunities across multiple platforms.
+              Shop-floor pricing for UK charity shops. A rail price, a separate online estimate, and tickets your volunteers can print.
             </p>
             <div className="flex space-x-4">
               <a href="#" className="text-gray-400 hover:text-white cursor-pointer">

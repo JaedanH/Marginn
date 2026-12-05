@@ -4,6 +4,11 @@ import { isComingSoonEnabled } from '../lib/comingSoon';
 import LandingPage from '../pages/landing/page';
 import LoggedInHomePage from '../pages/home-logged-in/page';
 import ScanPage from '../pages/scan/page';
+import FloorPage from '../pages/charity/FloorPage';
+import CharityHistoryPage from '../pages/charity/HistoryPage';
+import CharityShopsPage from '../pages/charity/ShopsPage';
+import CharityTeamPage from '../pages/charity/TeamPage';
+import CharitySetupPage from '../pages/charity/SetupPage';
 import DashboardPage from '../pages/dashboard/page';
 import HistoryPage from '../pages/dashboard/history/page';
 import DashboardPricingPage from '../pages/dashboard/pricing/page';
@@ -31,9 +36,8 @@ import PartnerPage from '../pages/partner/page';
 import SharedScanPage from '../pages/share/scan-page';
 
 function HomeRoute() {
-  const { user, loading } = useAuth();
+  const { loading } = useAuth();
   if (loading) return null;
-  if (user) return <LoggedInHomePage />;
   return <LandingPage />;
 }
 
@@ -58,7 +62,7 @@ function ComingSoonGateLayout() {
       '/auth',
     ]);
     const path = location.pathname;
-    if (!allowed.has(path) && !path.startsWith('/share/')) {
+    if (!allowed.has(path) && !path.startsWith('/share/') && !path.startsWith('/shop')) {
       return <Navigate to="/waitlist" replace />;
     }
   }
@@ -71,6 +75,26 @@ const routes: RouteObject[] = [
     element: <ComingSoonGateLayout />,
     children: [
       { path: '/', element: <HomeRoute /> },
+      { path: '/shop', element: <FloorPage /> },
+      { path: '/shop/history', element: <CharityHistoryPage /> },
+      { path: '/shop/shops', element: <CharityShopsPage /> },
+      { path: '/shop/team', element: <CharityTeamPage /> },
+      {
+        path: '/shop/setup',
+        element: (
+          <ProtectedRoute>
+            <CharitySetupPage />
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: '/reseller',
+        element: (
+          <ProtectedRoute>
+            <LoggedInHomePage />
+          </ProtectedRoute>
+        ),
+      },
 
       { path: '/waitlist', element: <WaitlistPage /> },
 
