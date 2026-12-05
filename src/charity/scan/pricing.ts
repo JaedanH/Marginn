@@ -57,6 +57,8 @@ export function quotePrice(input: {
   category: ShopCategory | '';
   condition: ShopCondition | '';
   brand: string;
+  /** When false, the brand string is ignored and the unbranded category seed is used. */
+  brandConfirmed?: boolean;
   /** Median of eBay Browse active asking prices, when the key is set and results came back. */
   ebayActiveMedianGbp: number | null;
   ebayCount: number;
@@ -79,16 +81,21 @@ export function quotePrice(input: {
     };
   }
 
+  const brandConfirmed = input.brandConfirmed !== false && input.brand.trim().length > 0;
+  const pricedBrand = brandConfirmed ? input.brand : '';
   const ebay = input.ebayActiveMedianGbp != null && input.ebayCount >= 3 ? input.ebayActiveMedianGbp : null;
-  const online = ebay ?? seedOnlineGbp(input.category, input.condition, input.brand);
+  const online = ebay ?? seedOnlineGbp(input.category, input.condition, pricedBrand);
   const origin: PriceOrigin = ebay != null ? 'ebay-active' : 'seed';
   const rail = Math.max(1, Math.round(online * ratio));
   const recommended = Math.max(rail, Math.round(online * Math.min(0.9, ratio + 0.15)));
   const premium = Math.max(recommended, Math.round(online * Math.min(0.95, ratio + 0.3)));
   const sendOnline = online >= threshold;
+  const brandLine = brandConfirmed
+    ? 'The brand was read as its own word on the label, so the brand tier is used.'
+    : 'Generic category price. The brand was not confirmed, so the unbranded seed for this category is used.';
   const label = origin === 'ebay-active'
-    ? `Online figure is the median of ${input.ebayCount} eBay active asking prices (Browse API), not sold prices. Rail price is ${Math.round(ratio * 100)}% of that, aimed at about 14 days.`
-    : 'Online figure is from the seed brand-tier table, not from sold listings. Rail price is the shop ratio of that seed. Turn on eBay Browse keys for live asking prices.';
+    ? `${brandLine} Online figure is the median of ${input.ebayCount} eBay active asking prices (Browse API), not sold prices. Rail price is ${Math.round(ratio * 100)}% of that, aimed at about 14 days.`
+    : `${brandLine} This is the seed table, not a sold listing.`;
 
   return {
     onlineValueGbp: online,

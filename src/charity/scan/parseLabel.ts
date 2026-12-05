@@ -30,6 +30,14 @@ const BRAND_DISPLAY: Record<string, string> = {
   'cp company': 'C.P. Company',
 };
 
+/** A brand is filled in only at or above this score. Below it the field stays blank. */
+export const BRAND_ACCEPT_CONFIDENCE = 0.85;
+
+/** These names are also ordinary words. */
+const AMBIGUOUS_BRANDS = new Set(['gap', 'next', 'cos', 'tu', 'george']);
+/** If one of these follows an ambiguous brand, it is a sentence, not a label. */
+const ENGLISH_AFTER = new Set(['day', 'between', 'to', 'the', 'time', 'week', 'door', 'step']);
+
 export interface LabelRead {
   brand: string;
   brandConfidence: number;
@@ -40,31 +48,94 @@ export interface LabelRead {
   rawText: string;
 }
 
-export function parseLabelText(raw: string): LabelRead {
-  const text = raw.replace(/\s+/g, ' ').trim();
-  const lower = ` ${text.toLowerCase()} `;
-  let brand = '';
-  let brandConfidence = 0.15;
-  for (const entry of BRAND_LEXICON) {
-    const needle = entry.trim();
-    if (needle.length < 2) continue;
-    if (lower.includes(needle)) {
-      brand = BRAND_DISPLAY[needle] ?? titleCase(needle);
-      brandConfidence = 0.82;
-      break;
+export function labelTokens(raw: string): string[] {
+  const prepared = raw
+    .toLowerCase()
+    .replace(/h\s*&\s*m/g, ' h&m ')
+    .replace(/m\s*&\s*s/g, ' m&s ');
+  return prepared.split(/[^a-z0-9&']+/).filter((token) => token.length > 0 && token !== 'and');
+}
+
+function editDistance(a: string, b: string): number {
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  const dp: number[] = Array.from({ length: cols }, (_, index) => index);
+  for (let i = 1; i < rows; i += 1) {
+    let previous = dp[0];
+    dp[0] = i;
+    for (let j = 1; j < cols; j += 1) {
+      const saved = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, previous + cost);
+      previous = saved;
     }
   }
+  return dp[cols - 1];
+}
 
+function hasExactSequence(tokens: string[], brandTokens: string[]): boolean {
+  for (let start = 0; start <= tokens.length - brandTokens.length; start += 1) {
+    if (brandTokens.every((token, offset) => tokens[start + offset] === token)) return true;
+  }
+  return false;
+}
+
+/**
+ * Exact token sequence, or one-character difference on a single token of 6+ letters.
+ * A hit inside a longer word (viscose → cos, nikesize → nike) does not count.
+ * Confidence is 0 when the brand is not filled in.
+ */
+export function matchBrand(raw: string): { brand: string; confidence: number } {
+  const tokens = labelTokens(raw);
+  let bestBrand = '';
+  let best = 0;
+  for (const entry of BRAND_LEXICON) {
+    const brandTokens = labelTokens(entry);
+    if (brandTokens.length === 0) continue;
+    const display = BRAND_DISPLAY[entry.trim()] ?? titleCase(brandTokens.join(' '));
+    if (hasExactSequence(tokens, brandTokens)) {
+      const ambiguous = brandTokens.length === 1 && AMBIGUOUS_BRANDS.has(brandTokens[0]);
+      let confidence = 0.93;
+      if (ambiguous) {
+        const index = tokens.indexOf(brandTokens[0]);
+        const following = tokens[index + 1] ?? '';
+        confidence = index === 0 && !ENGLISH_AFTER.has(following) ? 0.9 : 0;
+      }
+      if (confidence > best) {
+        best = confidence;
+        bestBrand = display;
+      }
+      continue;
+    }
+    if (brandTokens.length === 1 && brandTokens[0].length >= 6) {
+      const target = brandTokens[0];
+      for (const token of tokens) {
+        if (Math.abs(token.length - target.length) > 1) continue;
+        if (editDistance(token, target) !== 1) continue;
+        if (0.86 > best) {
+          best = 0.86;
+          bestBrand = display;
+        }
+      }
+    }
+  }
+  if (best < BRAND_ACCEPT_CONFIDENCE) return { brand: '', confidence: 0 };
+  return { brand: bestBrand, confidence: best };
+}
+
+export function parseLabelText(raw: string): LabelRead {
+  const text = raw.replace(/\s+/g, ' ').trim();
+  const matched = matchBrand(text);
   const size = matchSize(text);
   const material = matchMaterial(text);
 
   return {
-    brand,
-    brandConfidence: brand ? brandConfidence : 0.2,
+    brand: matched.brand,
+    brandConfidence: matched.confidence,
     sizeLabel: size,
-    sizeConfidence: size ? 0.8 : 0.15,
+    sizeConfidence: size ? 0.8 : 0,
     material,
-    materialConfidence: material ? 0.78 : 0.15,
+    materialConfidence: material ? 0.78 : 0,
     rawText: text,
   };
 }

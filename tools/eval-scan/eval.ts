@@ -10,7 +10,7 @@ import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseLabelText } from '../../src/charity/scan/parseLabel.ts';
+import { matchBrand, parseLabelText } from '../../src/charity/scan/parseLabel.ts';
 import { readImageText, terminateOcr } from '../../src/charity/scan/ocr.ts';
 import { classifyCategory } from '../../src/charity/scan/clipCategory.ts';
 import { quotePrice, seedOnlineGbp } from '../../src/charity/scan/pricing.ts';
@@ -132,6 +132,50 @@ async function download(url: string, dest: string) {
   await writeFile(dest, bytes);
 }
 
+/** The matcher this branch used when the demo reported Nike at a flat 82%. */
+function legacyIncludesBrand(raw: string): string {
+  const lexicon = ['nike', 'cos', 'gap', 'hm', 'h&m', 'next', "levi's", 'levis', 'tu '];
+  const lower = ` ${raw.toLowerCase()} `;
+  for (const needle of lexicon) {
+    if (!lower.includes(needle.trim())) continue;
+    if (needle.includes('levi')) return "Levi's";
+    if (needle === 'hm' || needle === 'h&m') return 'H&M';
+    const word = needle.trim();
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  }
+  return '';
+}
+
+const BRAND_CASES: Array<{ name: string; text: string; expected: string }> = [
+  { name: 'demo label text', text: 'NIKE SIZE M 100% COTTON', expected: 'Nike' },
+  { name: 'nike alone', text: 'NIKE', expected: 'Nike' },
+  { name: 'levis label', text: "LEVI'S 32x32 100% COTTON", expected: "Levi's" },
+  { name: 'gap alone', text: 'GAP', expected: 'Gap' },
+  { name: 'h and m', text: 'H&M', expected: 'H&M' },
+  { name: 'viscose not cos', text: '100% VISCOSE', expected: '' },
+  { name: 'cotton only', text: '100% COTTON', expected: '' },
+  { name: 'size only', text: 'SIZE M', expected: '' },
+  { name: 'gap inside a sentence', text: 'THE GAP BETWEEN SIZES', expected: '' },
+  { name: 'care words', text: 'MACHINE WASH COLD', expected: '' },
+  { name: 'unlike', text: 'UNLIKE THE OTHERS', expected: '' },
+  { name: 'nikesize one token', text: 'NIKESIZE', expected: '' },
+  { name: 'n1ke lookalike', text: 'N1KE', expected: '' },
+  { name: 'next in a sentence', text: 'NEXT DAY DELIVERY', expected: '' },
+  { name: 'ohm contains hm', text: 'OHM RESISTOR', expected: '' },
+  { name: 'viscose cotton mix', text: 'COTTON VISCOSE MIX', expected: '' },
+];
+
+function brandFalsePositiveRate(
+  predict: (text: string) => string,
+): { rate: string; falsePositives: string[] } {
+  const negatives = BRAND_CASES.filter((item) => item.expected === '');
+  const falsePositives = negatives.filter((item) => predict(item.text) !== '');
+  return {
+    rate: pct(falsePositives.length, negatives.length),
+    falsePositives: falsePositives.map((item) => `${item.name} → ${predict(item.text)}`),
+  };
+}
+
 function pct(correct: number, total: number): string {
   if (total === 0) return 'n/a';
   return `${Math.round((100 * correct) / total)}% (${correct}/${total})`;
@@ -159,6 +203,21 @@ async function main() {
     if (parsed.material.toLowerCase().includes(item.materialIncludes)) materialHits += 1;
     console.log('OCR', item.file, JSON.stringify({ text: text.replace(/\s+/g, ' ').trim(), parsed }));
   }
+
+  const tshirtPath = path.join(imageDir, 'tshirt.jpg');
+  let tshirtOcr = '';
+  try {
+    tshirtOcr = (await readImageText(tshirtPath)).replace(/\s+/g, ' ').trim();
+    console.log('OCR tshirt.jpg', JSON.stringify(tshirtOcr));
+  } catch {
+    tshirtOcr = '';
+  }
+  const tshirtBrand = matchBrand(tshirtOcr).brand;
+
+  const before = brandFalsePositiveRate(legacyIncludesBrand);
+  const after = brandFalsePositiveRate((text) => matchBrand(text).brand);
+  const positives = BRAND_CASES.filter((item) => item.expected !== '');
+  const positiveHits = positives.filter((item) => matchBrand(item.text).brand === item.expected).length;
 
   const named: Array<{ title: string; category: ShopCategory; referenceOnlineGbp: number }> = [
     { title: 'File:Blue Jeans from the rear.jpg', category: 'jeans', referenceOnlineGbp: 28 },
@@ -213,6 +272,16 @@ async function main() {
 
   const seedCheck = seedOnlineGbp('jeans', 'good', '');
   const report = {
+    brandFalsePositives: {
+      before: before.rate,
+      beforeCases: before.falsePositives,
+      after: after.rate,
+      afterCases: after.falsePositives,
+      truePositivesAfter: pct(positiveHits, positives.length),
+      demoShirtOcr: tshirtOcr,
+      demoShirtBrand: tshirtBrand,
+      note: 'Before is the old substring lexicon (a hit scored a flat 0.82). After requires the brand as its own token. The demo shirt is tshirt.jpg with no Nike label.',
+    },
     ocr: {
       images: OCR_CASES.length,
       brandAccuracy: pct(brandHits, OCR_CASES.length),

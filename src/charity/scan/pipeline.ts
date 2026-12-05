@@ -28,7 +28,14 @@ export async function identifyPhotos(
   let category: ShopCategory | null = fromWords.category;
   let categoryConfidence = fromWords.confidence;
   let categorySource = fromWords.category ? 'label-words' : 'unset';
-  const notes = ['Brand, size, and fibre come from Tesseract OCR on the label photos.'];
+  const notes = [
+    parsed.rawText
+      ? `Label text read: “${parsed.rawText}”.`
+      : 'No words were read from the photos.',
+    parsed.brand
+      ? `Brand “${parsed.brand}” is in that text as its own word.`
+      : 'No brand was filled in. Confirm it or leave it unknown.',
+  ];
 
   if (options.clip && front) {
     const clip = await classifyCategory(front.file);
@@ -62,6 +69,7 @@ export async function identifyPhotos(
     sizeLabel: { value: parsed.sizeLabel, confidence: parsed.sizeConfidence, source: 'tesseract' },
     condition: { value: null, confidence: 0.1, source: 'staff' },
     style: { value: '', confidence: 0.1, source: 'unset' },
+    rawOcr: parsed.rawText,
     note: notes.join(' '),
   };
 }

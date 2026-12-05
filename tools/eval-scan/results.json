@@ -1,4 +1,21 @@
 {
+  "brandFalsePositives": {
+    "before": "55% (6/11)",
+    "beforeCases": [
+      "viscose not cos → Cos",
+      "gap inside a sentence → Gap",
+      "nikesize one token → Nike",
+      "next in a sentence → Next",
+      "ohm contains hm → H&M",
+      "viscose cotton mix → Cos"
+    ],
+    "after": "0% (0/11)",
+    "afterCases": [],
+    "truePositivesAfter": "100% (5/5)",
+    "demoShirtOcr": "|__ iT > .",
+    "demoShirtBrand": "",
+    "note": "Before is the old substring lexicon (a hit scored a flat 0.82). After requires the brand as its own token. The demo shirt is tshirt.jpg with no Nike label."
+  },
   "ocr": {
     "images": 3,
     "brandAccuracy": "100% (3/3)",
@@ -8,7 +25,7 @@
   },
   "clip": {
     "images": 4,
-    "categoryAccuracy": "75% (3/4)",
+    "categoryAccuracy": "100% (4/4)",
     "error": null,
     "note": "Zero-shot Xenova/clip-vit-base-patch32 on Wikimedia photos. One photo per category. Not a Fashionpedia benchmark."
   },

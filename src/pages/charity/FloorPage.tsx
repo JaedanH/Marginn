@@ -10,6 +10,7 @@ import { useCharityWorkspace } from '../../charity/useCharityWorkspace';
 import { identifyPhotos } from '../../charity/scan/pipeline';
 import { fetchEbayActiveMedian } from '../../charity/scan/ebayBrowse';
 import { quotePrice } from '../../charity/scan/pricing';
+import { BRAND_ACCEPT_CONFIDENCE } from '../../charity/scan/parseLabel';
 import { LOW_CONFIDENCE } from '../../charity/scan/types';
 import type { ScanPhoto } from '../../charity/scan/types';
 import GuidedCapture from './GuidedCapture';
@@ -64,6 +65,7 @@ export default function FloorPage() {
   const [photoWasRead, setPhotoWasRead] = useState(false);
   const [idNote, setIdNote] = useState('Photograph the front, the brand label, and the care label. Then confirm anything highlighted.');
   const [conf, setConf] = useState<Record<string, number>>({});
+  const [rawOcr, setRawOcr] = useState('');
   const [ebayMedian, setEbayMedian] = useState<number | null>(null);
   const [ebayCount, setEbayCount] = useState(0);
   const [railRatio, setRailRatio] = useState(0.4);
@@ -127,12 +129,13 @@ export default function FloorPage() {
       category,
       condition,
       brand,
+      brandConfirmed: brand.trim().length > 0 && (conf.brand ?? 0) >= BRAND_ACCEPT_CONFIDENCE,
       ebayActiveMedianGbp: ebayMedian,
       ebayCount,
       railRatio: workspace.activeShop?.rail_ratio ?? railRatio,
       sendOnlineThresholdGbp: workspace.activeShop?.send_online_threshold_gbp ?? sendThreshold,
     }),
-    [category, condition, brand, ebayMedian, ebayCount, railRatio, sendThreshold, workspace.activeShop],
+    [category, condition, brand, conf.brand, ebayMedian, ebayCount, railRatio, sendThreshold, workspace.activeShop],
   );
   const advice = {
     suggestedPriceGbp: quote.railGbp,
@@ -194,7 +197,8 @@ export default function FloorPage() {
       const result = await identifyPhotos(shots, { clip });
       setPhotoWasRead(true);
       if (result.category.value) setCategory(result.category.value);
-      if (result.brand.value) setBrand(result.brand.value);
+      setBrand(result.brand.value);
+      setRawOcr(result.rawOcr);
       if (result.sizeLabel.value) setSizeLabel(result.sizeLabel.value);
       if (result.style.value) setStyle(result.style.value);
       setConf({
@@ -229,6 +233,7 @@ export default function FloorPage() {
     setCategory('');
     setCondition('');
     setBrand('');
+    setRawOcr('');
     setStyle('');
     setSizeLabel('');
     setGiftAid(false);
@@ -477,15 +482,24 @@ export default function FloorPage() {
                 ))}
               </select>
             </label>
-            <label className={`text-sm font-medium ${conf.brand != null && conf.brand < LOW_CONFIDENCE ? 'text-amber-800' : ''}`}>
-              Brand {conf.brand != null ? `(${Math.round(conf.brand * 100)}%)` : ''}
+            <label className={`text-sm font-medium ${!brand ? 'text-amber-800' : ''}`}>
+              Brand{' '}
+              {brand && (conf.brand ?? 0) >= BRAND_ACCEPT_CONFIDENCE
+                ? `(${Math.round((conf.brand ?? 0) * 100)}% — the word is on the label)`
+                : '(unknown — confirm or leave blank)'}
               <input
                 className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5"
                 value={brand}
-                onChange={(event) => setBrand(event.target.value)}
-                placeholder="Leave blank if unclear"
+                onChange={(event) => {
+                  setBrand(event.target.value);
+                  setConf((current) => ({ ...current, brand: event.target.value.trim() ? 1 : 0 }));
+                }}
+                placeholder="Unknown"
               />
             </label>
+            {rawOcr ? (
+              <p className="sm:col-span-2 text-sm text-gray-600">Label text read: “{rawOcr}”</p>
+            ) : null}
             <label className="text-sm font-medium">
               Style
               <input

@@ -43,6 +43,8 @@ Harness: `node` via esbuild of `tools/eval-scan/eval.ts`. Numbers are in `tools/
 | Price vs sold listings | Not measured | No eBay key in this environment |
 | Seed table vs author estimates | 49% median absolute error | The references are guesses in the harness (jeans £28, t-shirt £14, knitwear £25, bag £25), not market data. Unbranded good jeans in the seed table are £15 |
 
+A demo that showed Nike at 82% used a drawn label that says NIKE, attached to a Wikimedia t-shirt that is not Nike. The old matcher treated any substring as a brand and always scored that 0.82. On 11 look-alike strings the false-positive brand rate was 55% (6/11) before and 0% (0/11) after token matching. The shirt photo’s own OCR is “|__ iT > .” and the brand stays blank.
+
 Do not treat the 100% OCR figure as performance on a real donation. A tiny default bitmap font was misread (Nike only, Levi's became “Lews”) before the labels were redrawn larger. Creased labels are untested.
 
 Default on the floor is Tesseract, with CLIP off until ticked, because the category sample is four photos and the model is a 149MB download. CLIP is the better category engine of the two that ran. Nothing else was accurate enough to turn on by default.
