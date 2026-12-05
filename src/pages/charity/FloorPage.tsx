@@ -33,6 +33,8 @@ interface BagItem extends PriceTicket {
   low: number | null;
   high: number | null;
   onlineValueGbp: number | null;
+  /** seed = brand-tier table. ebay-active = Browse API asking prices. */
+  onlineOrigin: 'seed' | 'ebay-active' | 'unavailable';
   priceSource: 'shop_band' | 'unavailable';
   identificationSource: IdentificationSource;
   createdAt: string;
@@ -46,6 +48,7 @@ export default function FloorPage() {
   const [searchParams] = useSearchParams();
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const [captureKey, setCaptureKey] = useState(0);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [category, setCategory] = useState<ShopCategory | ''>('');
@@ -233,6 +236,11 @@ export default function FloorPage() {
     setLiveValue(null);
     setImageUrl(null);
     setPhotoWasRead(false);
+    setDonorOptIn(false);
+    setConf({});
+    setEbayMedian(null);
+    setEbayCount(0);
+    setCaptureKey((key) => key + 1);
     setIdNote('Next item. Photo, confirm, print.');
     if (fileRef.current) fileRef.current.value = '';
   };
@@ -256,6 +264,7 @@ export default function FloorPage() {
       giftAid,
       donorReference: donorReference.trim(),
       onlineValueGbp: advice.onlineValueGbp,
+      onlineOrigin: quote.onlineOrigin,
       priceSource: advice.priceSource,
       identificationSource: source,
       createdAt: new Date().toISOString(),
@@ -430,7 +439,7 @@ export default function FloorPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-6">
         <section className="bg-white border border-gray-200 rounded-2xl p-4 sm:p-6">
-          <GuidedCapture busy={identifying} onPhotos={(shots, options) => void identify(shots, options.clip)} />
+          <GuidedCapture key={captureKey} busy={identifying} onPhotos={(shots, options) => void identify(shots, options.clip)} />
           {preview && (
             <img src={preview} alt="Front of the donation" className="mt-3 max-h-40 rounded-lg object-contain" />
           )}
@@ -639,7 +648,7 @@ export default function FloorPage() {
                 </div>
                 {item.sendOnline && (
                   <p className="text-xs font-semibold text-amber-800 mt-1">
-                    Send online{item.onlineValueGbp != null ? ` · ${formatGbp(item.onlineValueGbp)} online` : ' · online price not available'}
+                    Send online · {onlineBagText(item)}
                   </p>
                 )}
               </li>
@@ -675,6 +684,12 @@ export default function FloorPage() {
   );
 }
 
+function onlineBagText(item: BagItem): string {
+  if (item.onlineValueGbp == null) return 'online price not available';
+  if (item.onlineOrigin === 'ebay-active') return `${formatGbp(item.onlineValueGbp)} from eBay asking prices`;
+  return `${formatGbp(item.onlineValueGbp)} seed estimate, not a sold listing`;
+}
+
 function toBagItem(item: PracticeItem): BagItem {
   return {
     id: item.id,
@@ -689,6 +704,7 @@ function toBagItem(item: PracticeItem): BagItem {
     giftAid: item.giftAid ?? false,
     donorReference: item.donorReference ?? '',
     onlineValueGbp: item.onlineValueGbp,
+    onlineOrigin: item.onlineValueSource === 'live' ? 'ebay-active' : item.onlineValueGbp != null ? 'seed' : 'unavailable',
     priceSource: item.priceSource,
     identificationSource: item.identificationSource,
     createdAt: item.createdAt,

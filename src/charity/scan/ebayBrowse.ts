@@ -34,10 +34,14 @@ export async function fetchEbayActiveMedian(query: string): Promise<EbayActiveQu
       note: body.note ?? '',
     };
   } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    const unreachable = /failed to fetch|network|not resolved|load failed/i.test(message);
     return {
       medianGbp: null,
       count: 0,
-      note: err instanceof Error ? err.message : 'eBay Browse was not called.',
+      note: unreachable
+        ? 'eBay Browse was not reached, so the seed table is used.'
+        : message || 'eBay Browse was not called.',
     };
   }
 }
