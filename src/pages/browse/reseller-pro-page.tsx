@@ -1,15 +1,17 @@
 import { Link } from 'react-router-dom';
 import Header from '../../components/feature/Header';
+import { RESELLER_PRO_NOT_BILLABLE, RESELLER_PRO_PRICE_LABEL } from '../../charity/resellerPlan';
 
 export default function ResellerProPage() {
   return (
     <div className="min-h-screen bg-[#f6f4f0]">
       <Header />
       <main className="max-w-2xl mx-auto px-4 py-10">
-        <p className="text-xs font-semibold uppercase tracking-widest text-amber-800">Placeholder — no payment</p>
+        <p className="text-xs font-semibold uppercase tracking-widest text-amber-800">Not billed yet — Stripe test mode only</p>
         <h1 className="text-3xl font-bold mt-2">Reseller Pro</h1>
+        <p className="text-4xl font-bold mt-3">{RESELLER_PRO_PRICE_LABEL}<span className="text-base font-medium text-gray-500">/month</span></p>
         <p className="text-gray-700 mt-3">
-          Shops do not pay for scanning or the public rail. Reseller Pro is the intended paid tier for people who want instant alerts and reserve-and-collect. The price is not set. There is no Stripe price and this page does not charge a card.
+          Shops do not pay for scanning or the public rail. Reseller Pro is {RESELLER_PRO_PRICE_LABEL} a month for instant alerts and reserve-and-collect. {RESELLER_PRO_NOT_BILLABLE} This page does not open checkout.
         </p>
         <ul className="mt-6 bg-white border border-gray-200 rounded-xl p-5 text-sm text-gray-700 space-y-2">
           <li>Browse and a saved search — free.</li>

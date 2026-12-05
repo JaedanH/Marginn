@@ -1,6 +1,6 @@
 # Charity shop pivot
 
-Product notes for the six differences from other charity tools are in [USP_NOTES.md](./USP_NOTES.md). Shops are not charged for scanning or the public rail. Reseller Pro and Shop Plus are placeholders and are not billed.
+Product notes for the six differences from other charity tools are in [USP_NOTES.md](./USP_NOTES.md). Shops are not charged for scanning or the public rail. Reseller Pro is £3.99 a month and is not billed yet (Stripe test mode only). Shop Plus has no price.
 
 Audit of Marginn as it works today, and the shop-floor product built on top of it.
 
@@ -209,10 +209,11 @@ RLS is on all five tables. Helpers live in the `private` schema so PostgREST doe
 
 | | |
 | --- | --- |
-| Free pilot | £0, one shop, unlimited floor pricing, no card |
-| Paid | £29 per shop per month, unlimited pricing, Checkout quantity = number of shops |
+| Shop | £0. Scanning, tickets, and the public rail. No card |
+| Reseller Pro | £3.99/month. Not billed yet. `stripe-checkout` lists 399 pence and refuses any secret that is not `sk_test_` |
+| Shop Plus | No price. Placeholder for chains |
 
-Reseller plans are unchanged in `stripe-checkout` for existing subscribers.
+There is no annual Reseller Pro price. The older £29 shop plan is still in `stripe-checkout` for an earlier experiment and is not shown on the pricing page.
 
 ## Public live rail
 
@@ -226,7 +227,7 @@ Visitors see photo (only if the scan stored an http image URL), category, brand,
 
 The public read is `charity_browse_items` in `supabase/migrations/20261205170000_charity_public_rail.sql`. It is `security definer` and returns a fixed column list. Online value, the send-online flag, Gift Aid, and the donor reference are not in that list, so a visitor cannot request them by selecting extra columns. Anonymous users are not granted `select` on `charity_priced_items`. Shop staff still update their own rows through the existing policies.
 
-Reseller accounts are the same Supabase sign-up, with `?next=/browse` so they land on the rail instead of shop setup. Saved searches live in `reseller_saved_searches` (own rows only). **Reseller Pro** (`/reseller-pro`) is a labelled placeholder: no price, no Stripe call, and saved-search alerts are stored as a wish and not sent.
+Reseller accounts are the same Supabase sign-up, with `?next=/browse` so they land on the rail instead of shop setup. Saved searches live in `reseller_saved_searches` (own rows only). **Reseller Pro** (`/reseller-pro`) is £3.99/month and is not billed yet. The page does not open checkout. Saved-search alerts are not sent.
 
 ### Risks and mitigations
 

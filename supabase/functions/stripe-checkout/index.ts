@@ -54,6 +54,14 @@ const PLAN_CONFIG: Record<string, { amount: number; currency: string; name: stri
     mode: "subscription",
     interval: "month",
   },
+  /** £3.99/month. Checkout is refused unless STRIPE_SECRET_KEY is sk_test_. */
+  reseller_pro: {
+    amount: 399,
+    currency: "gbp",
+    name: "Reseller Pro — £3.99/month",
+    mode: "subscription",
+    interval: "month",
+  },
 };
 
 serve(
@@ -106,6 +114,11 @@ serve(
     const planConfig = PLAN_CONFIG[plan as string];
     if (!planConfig) {
       return jsonResponse(req, { error: `Unknown plan: ${plan}` }, 400);
+    }
+    if (plan === "reseller_pro" && !stripeKey.startsWith("sk_test_")) {
+      return jsonResponse(req, {
+        error: "Reseller Pro billing is Stripe test mode only. No live charge was made.",
+      }, 400);
     }
 
     const params = new URLSearchParams();

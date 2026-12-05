@@ -20,17 +20,17 @@ Competitors in view: ListAid, Minimist, Listing Monster, MicroMkt Vision, Shopfr
 
 ## Free for shops, resellers pay
 
-**What it is.** Scanning, rail prices, tickets, and the public rail are free for the charity. Reseller Pro is the intended paid tier (instant alerts, reserve and collect, more saved searches). Shop Plus is an optional chain tier (multi-shop dashboard, till CSV, insights).
+**What it is.** Scanning, rail prices, tickets, and the public rail are free for the charity. Reseller Pro is £3.99 a month for instant alerts, reserve and collect, and more saved searches. Shop Plus is an optional chain tier (multi-shop dashboard, till CSV, insights) with no price set.
 
 **Gap.** ListAid, Listing Monster, Listopia, Minimist, Shopfront, MicroMkt, and Thriftify charge the charity. Marginn’s headline is the other way round.
 
-**How it works.** The pricing page does not open Stripe. The earlier £29 per shop amount is no longer offered on the page. Reseller Pro and Shop Plus show “price not set”.
+**How it works.** The pricing page shows £3.99/month and does not open Stripe. `stripe-checkout` has `reseller_pro` at 399 pence and returns an error unless `STRIPE_SECRET_KEY` starts with `sk_test_`. There is no annual price. Shop Plus is still unpriced. The earlier £29 per shop amount is not on the page.
 
-**Revenue.** Intended: reseller subscriptions, and Shop Plus for chains that want the extras. Not billed in this build.
+**Revenue.** Reseller Pro at £3.99/month, once billing is switched on in test and then live. Shop Plus later, for chains. Not billed in this build.
 
-**Risks.** A placeholder price gets mistaken for a charge. **Mitigation:** both paid tiers are labelled placeholder and have no checkout button.
+**Risks.** The price is read as a charge that already happens. **Mitigation:** the pages say “not billed yet” and “Stripe test mode only”, and there is no checkout button.
 
-**Status.** Built as copy and pages. Billing is a placeholder.
+**Status.** Price is set in the UI and in checkout config. Billing is not live.
 
 ## Reserve and collect
 
@@ -40,7 +40,7 @@ Competitors in view: ListAid, Minimist, Listing Monster, MicroMkt Vision, Shopfr
 
 **How it works.** Practice holds live in this browser and do not charge a card. Signed-in holds are `charity_reserve_item` (migration `20261205190000_reserve_alerts_donors.sql`). `charity_release_expired_reservations` is the expiry job for pg_cron. It is not scheduled here. Stripe deposits go through `stripe-deposit-test`, which refuses any secret that does not start with `sk_test_`. No live charge is possible from that function. Charities receiving the money themselves would need Stripe Connect onboarding, which is not built. The owner would create a Connect platform, onboard each charity, and take the deposit on the connected account. Until then the hold is recorded and `deposit_status` stays `not_charged`.
 
-**Revenue.** The deposit is the shop’s, not Marginn’s fee. Reseller Pro is the intended gate for the feature. The gate is not enforced while Pro has no price.
+**Revenue.** The deposit is the shop’s, not Marginn’s fee. Reserve and collect is a Reseller Pro feature at £3.99/month. The gate is not enforced while that subscription is not billed.
 
 **Risks.** A hold with no payment is only a promise. A live Stripe key would charge real cards. **Mitigation:** test keys only, and the UI says when nothing was charged. Expired holds are not shown as active even before the cron runs, because the public query checks `reserved_until`.
 
@@ -54,7 +54,7 @@ Competitors in view: ListAid, Minimist, Listing Monster, MicroMkt Vision, Shopfr
 
 **How it works.** Saved searches are account rows. Delivery is `deliverAlert` in `src/charity/alerts.ts`. It returns `not_configured` unless `VITE_RESEND_API_KEY` is set, `unsubscribed` if the search was removed, and `rate_limited` after 20 attempts in an hour. Web push is not registered. Radius in miles is saved and not used, because shops have no coordinates. Unsubscribe is removing the search.
 
-**Revenue.** Instant alerts are the Reseller Pro benefit. The digest is free. Neither is sent in this build.
+**Revenue.** Instant alerts are included in Reseller Pro at £3.99/month. The digest is free. Neither is sent in this build.
 
 **Risks.** Alerting on a seed match, or emailing without consent. **Mitigation:** nothing is sent without a key, and the copy says so.
 

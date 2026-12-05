@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import Header from '../../components/feature/Header';
 import Footer from '../../components/feature/Footer';
+import { RESELLER_PRO_NOT_BILLABLE, RESELLER_PRO_PERIOD, RESELLER_PRO_PRICE_LABEL } from '../../charity/resellerPlan';
 
 export default function PricingPage() {
   return (
@@ -9,11 +10,11 @@ export default function PricingPage() {
       <main className="flex-1 max-w-3xl mx-auto px-4 py-16">
         <h1 className="text-4xl font-bold">Free for the shop</h1>
         <p className="text-gray-600 mt-3">
-          Scan, rail price, tickets, and the public rail do not cost the charity. The earlier £29 per shop price is not the offer. Reseller Pro and Shop Plus are placeholders. This page does not open Stripe.
+          Scan, rail price, tickets, and the public rail do not cost the charity. Reseller Pro is {RESELLER_PRO_PRICE_LABEL} a month. {RESELLER_PRO_NOT_BILLABLE} This page does not open Stripe. Shop Plus has no price.
         </p>
         <div className="mt-8 space-y-4">
           <Card title="Shop" price="£0" text="Unlimited pricing for staff and volunteers. Publishing a rail price to /browse is included." />
-          <Card title="Reseller Pro" price="Price not set" text="Intended for instant alerts, reserve and collect, and more saved searches. No checkout and no charge." />
+          <Card title="Reseller Pro" price={`${RESELLER_PRO_PRICE_LABEL}${RESELLER_PRO_PERIOD}`} text={`Instant alerts, reserve and collect, and more saved searches. ${RESELLER_PRO_NOT_BILLABLE}`} />
           <Card title="Shop Plus" price="Price not set" text="Intended for chains that want a multi-shop dashboard, till CSV, and Insights. Not billed." />
         </div>
         <p className="text-sm text-gray-500 mt-6">

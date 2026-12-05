@@ -44,6 +44,6 @@ export async function deliverAlert(message: AlertMessage, opts: { unsubscribed: 
 
 export function alertPlanLabel(pro: boolean): string {
   return pro
-    ? 'Reseller Pro placeholder: instant alerts are the intended behaviour. None are sent without a provider key.'
+    ? 'Reseller Pro is £3.99/month and is not billed yet. Instant alerts are the intended behaviour. None are sent without a provider key.'
     : 'Free account: a daily digest is the intended behaviour. None are sent without a provider key.';
 }

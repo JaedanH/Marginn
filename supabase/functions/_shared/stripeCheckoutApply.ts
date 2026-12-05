@@ -102,6 +102,12 @@ export async function applyPaidCheckoutFromSession(
         stripe_subscription_id: subscriptionId,
       };
       if (customerId) update.stripe_customer_id = customerId;
+    } else if (plan === "reseller_pro") {
+      update = {
+        plan: "reseller_pro",
+        stripe_subscription_id: subscriptionId,
+      };
+      if (customerId) update.stripe_customer_id = customerId;
     } else if (plan === "charity_shop") {
       const seatsRaw = Number(metadata.shop_seats);
       const seats = Number.isFinite(seatsRaw) ? Math.min(50, Math.max(1, Math.round(seatsRaw))) : 1;
