@@ -31,7 +31,7 @@ export default function ListOnlinePanel(props: {
 
   return (
     <form
-      className="mt-2 space-y-2 rounded-[40px] border border-brand-200 bg-white p-3 shadow-card"
+      className="mt-2 rounded-3xl border border-brand-200 bg-white p-3 shadow-card space-y-2"
       onSubmit={(event) => {
         event.preventDefault();
         setBusy(true);

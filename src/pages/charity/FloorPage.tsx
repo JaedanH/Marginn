@@ -595,40 +595,33 @@ export default function FloorPage() {
           )}
 
           <h2 className="mt-6 text-sm font-semibold uppercase tracking-[0.16em] text-brand-600">Scan result</h2>
-          <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-            <div className="flex aspect-square w-[min(168px,calc(50%-0.25rem))] flex-col items-center justify-center rounded-full bg-brand-600 px-3 text-center text-white shadow-card">
-              <p className="text-[10px] font-semibold uppercase leading-tight tracking-wide text-white/80">Quick-sale rail</p>
-              <p className="mt-1 text-2xl font-bold leading-none">{advice.suggestedPriceGbp == null ? '—' : formatGbp(advice.suggestedPriceGbp)}</p>
-              <p className="mt-1 text-[10px] leading-tight text-white/85">
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="rounded-3xl bg-brand-600 p-3 text-white shadow-card">
+              <p className="text-xs uppercase tracking-widest text-white/70">Quick-sale rail · about 14 days</p>
+              <p className="text-3xl font-bold mt-1">{advice.suggestedPriceGbp == null ? '—' : formatGbp(advice.suggestedPriceGbp)}</p>
+              <p className="text-sm text-white/80 mt-1">
                 {advice.lowGbp != null && advice.highGbp != null
-                  ? `Range ${formatGbp(advice.lowGbp)}–${formatGbp(advice.highGbp)}`
-                  : ''}
+                  ? `Range ${formatGbp(advice.lowGbp)} – ${formatGbp(advice.highGbp)}`
+                  : 'Confirm category and condition'}
               </p>
-              <p className="text-[10px] leading-tight text-white/80">~14 days</p>
             </div>
-            <div className="flex aspect-square w-[min(168px,calc(50%-0.25rem))] flex-col items-center justify-center rounded-full border border-brand-100 bg-paper px-3 text-center">
-              <p className="text-[10px] font-semibold uppercase leading-tight tracking-wide text-gray-500">
-                {quote.onlineOrigin === 'ebay-active' ? 'eBay asking' : quote.onlineOrigin === 'seed' ? 'Seed estimate' : 'Online figure'}
+            <div className="rounded-3xl border border-brand-100 bg-paper p-3">
+              <p className="text-xs uppercase tracking-widest text-gray-500">
+                {quote.onlineOrigin === 'ebay-active' ? 'eBay active asking price' : quote.onlineOrigin === 'seed' ? 'Seed table estimate' : 'Online figure'}
               </p>
-              <p className={`mt-1 font-bold leading-none ${quote.onlineValueGbp == null ? 'text-sm' : 'text-2xl'}`}>
+              <p className="text-2xl font-bold mt-1">
                 {quote.onlineValueGbp == null ? 'Not available' : formatGbp(quote.onlineValueGbp)}
               </p>
-              <p className="mt-1 text-[9px] leading-tight text-gray-500">
-                {quote.onlineOrigin === 'seed' ? 'Seed data' : quote.onlineOrigin === 'ebay-active' ? 'Active listings' : ''}
+              <p className="text-xs text-gray-500 mt-1">
+                {quote.onlineOrigin === 'seed'
+                  ? 'Seed data, not a sold listing. Not shown on the public rail.'
+                  : 'Active listings, not sold prices. Not shown on the public rail.'}
+                {quote.recommendedGbp != null ? ` Quick £${quote.railGbp} · recommended £${quote.recommendedGbp} · premium £${quote.premiumGbp}.` : ''}
               </p>
             </div>
           </div>
-          <p className="mt-2 text-center text-[11px] leading-snug text-gray-500">
-            {advice.lowGbp == null || advice.highGbp == null ? 'Confirm category and condition. ' : ''}
-            {quote.onlineOrigin === 'seed'
-              ? 'Seed data, not a sold listing. Not shown on the public rail.'
-              : quote.onlineOrigin === 'ebay-active'
-                ? 'Active listings, not sold prices. Not shown on the public rail.'
-                : ''}
-            {quote.recommendedGbp != null ? ` Quick £${quote.railGbp} · recommended £${quote.recommendedGbp} · premium £${quote.premiumGbp}.` : ''}
-          </p>
           {advice.sellOnline && category && condition && (
-            <div className="mt-2 rounded-[40px] border-2 border-brand-600 bg-brand-50 p-3">
+            <div className="mt-2 rounded-3xl border-2 border-brand-600 bg-brand-50 p-3">
               <p className="font-bold text-brand-700">Send online</p>
               <p className="mt-1 text-sm text-brand-700">{advice.onlineNote}</p>
               <p className="mt-1 text-xs text-brand-700">The shop decides. Nothing is listed until you use the form below.</p>

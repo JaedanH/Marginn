@@ -36,16 +36,14 @@ export default function MarketplaceListingPage() {
       <Header />
       <main className="mx-auto max-w-3xl px-4 py-6">
         <Link to="/browse?channel=online" className="text-sm font-semibold text-brand-700">Online listings</Link>
-        <article className="mt-4 rounded-card bg-white pb-6 shadow-card">
-          <div className="relative mx-auto w-[85vw] max-w-full pt-6">
-            <div className="aspect-square overflow-hidden rounded-full bg-brand-50">
-              <PhotoFrame alt={listing.title} />
-            </div>
-            <div className="absolute left-[8%] top-[14%] flex flex-col items-start gap-2">
+        <article className="mt-4 overflow-hidden rounded-card bg-white shadow-card">
+          <div className="relative aspect-[3/4] bg-brand-50 sm:aspect-[4/3]">
+            <PhotoFrame alt={listing.title} />
+            <div className="absolute left-4 top-4 flex gap-2">
               <Badge>High value</Badge>
               {listing.status === 'reserved' && <Badge>Reserve</Badge>}
             </div>
-            <div className="absolute bottom-[14%] left-[8%]">
+            <div className="absolute bottom-4 left-4">
               <PriceChip kind="online">Online {formatGbp(listing.priceGbp)}</PriceChip>
             </div>
           </div>

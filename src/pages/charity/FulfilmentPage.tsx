@@ -17,13 +17,13 @@ export default function FulfilmentPage() {
     <CharityShell notice={workspace.notice}>
       <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-600">Shop fulfilment</p>
       <h1 className="mt-1 text-2xl font-bold tracking-tight">Pick and post</h1>
-      <p className="mb-4 mt-3 max-w-2xl rounded-[40px] bg-white p-4 text-sm text-stone-600 shadow-card">
+      <p className="mb-4 mt-1 max-w-2xl text-sm text-stone-600">
         Sold items to post, and reserved items to hand over with the collection code. eBay is marked not connected until sandbox OAuth is completed, so withdrawing the other channel is recorded here only.
       </p>
       {message && <p className="mb-3 rounded-2xl bg-brand-50 px-4 py-3 text-sm text-brand-700">{message}</p>}
       <ul className="space-y-3">
         {open.length === 0 && (
-          <li className="mx-auto flex h-[200px] w-[200px] items-center justify-center rounded-full border border-dashed border-brand-200 bg-white p-6 text-center text-sm leading-snug text-stone-600 shadow-card">
+          <li className="rounded-card border border-dashed border-brand-200 bg-white p-8 text-center text-sm text-stone-600 shadow-card">
             Nothing to fulfil.
           </li>
         )}
