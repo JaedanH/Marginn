@@ -33,7 +33,8 @@ const CONDITION_FACTOR: Record<ShopCondition, number> = {
 };
 
 export const DEFAULT_RAIL_RATIO = 0.4;
-export const DEFAULT_SEND_ONLINE_GBP = 10;
+/** High-value / send-online threshold. A confirmed premium brand also flags the item. */
+export const DEFAULT_SEND_ONLINE_GBP = 25;
 
 export interface PriceQuote {
   onlineValueGbp: number | null;
@@ -89,13 +90,24 @@ export function quotePrice(input: {
   const rail = Math.max(1, Math.round(online * ratio));
   const recommended = Math.max(rail, Math.round(online * Math.min(0.9, ratio + 0.15)));
   const premium = Math.max(recommended, Math.round(online * Math.min(0.95, ratio + 0.3)));
-  const sendOnline = online >= threshold;
+  const premiumSignal = brandConfirmed && isPremiumBrand(pricedBrand);
+  const aboveThreshold = online >= threshold;
+  const sendOnline = aboveThreshold || premiumSignal;
+  const flagReason = premiumSignal && !aboveThreshold
+    ? 'Flagged because the brand is on the premium list and was confirmed from the label.'
+    : aboveThreshold
+      ? `Flagged because the estimate is at least £${threshold}.`
+      : '';
   const brandLine = brandConfirmed
     ? 'The brand was read as its own word on the label, so the brand tier is used.'
     : 'Generic category price. The brand was not confirmed, so the unbranded seed for this category is used.';
-  const label = origin === 'ebay-active'
-    ? `${brandLine} Online figure is the median of ${input.ebayCount} eBay active asking prices (Browse API), not sold prices. Rail price is ${Math.round(ratio * 100)}% of that, aimed at about 14 days.`
-    : `${brandLine} This is the seed table, not a sold listing.`;
+  const sourceLine = origin === 'ebay-active'
+    ? `Online figure is the median of ${input.ebayCount} eBay active asking prices (Browse API), not sold prices.`
+    : 'This online figure is the seed table, not a sold listing.';
+  const choice = sendOnline ? 'The shop chooses whether to list it.' : '';
+  const label = [brandLine, sourceLine, flagReason, `Rail price is ${Math.round(ratio * 100)}% of the online figure, aimed at about 14 days.`, choice]
+    .filter(Boolean)
+    .join(' ');
 
   return {
     onlineValueGbp: online,

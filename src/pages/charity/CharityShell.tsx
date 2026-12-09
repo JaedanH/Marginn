@@ -41,6 +41,12 @@ export default function CharityShell({
             <NavLink to="/shop/insights" className={linkClass}>
               Insights
             </NavLink>
+            <NavLink to="/shop/fulfilment" className={linkClass}>
+              Pick and post
+            </NavLink>
+            <NavLink to="/shop/ebay" className={linkClass}>
+              eBay sandbox
+            </NavLink>
             <NavLink to="/pricing" className={linkClass}>
               Plans
             </NavLink>

@@ -14,6 +14,7 @@ import { BRAND_ACCEPT_CONFIDENCE } from '../../charity/scan/parseLabel';
 import { LOW_CONFIDENCE } from '../../charity/scan/types';
 import type { ScanPhoto } from '../../charity/scan/types';
 import GuidedCapture from './GuidedCapture';
+import ListOnlinePanel from './ListOnlinePanel';
 import type { IdentificationSource } from '../../charity/identifyItem';
 import {
   CATEGORY_LABELS,
@@ -69,7 +70,7 @@ export default function FloorPage() {
   const [ebayMedian, setEbayMedian] = useState<number | null>(null);
   const [ebayCount, setEbayCount] = useState(0);
   const [railRatio, setRailRatio] = useState(0.4);
-  const [sendThreshold, setSendThreshold] = useState(10);
+  const [sendThreshold, setSendThreshold] = useState(25);
   const [identifying, setIdentifying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [bag, setBag] = useState<BagItem[]>([]);
@@ -85,7 +86,7 @@ export default function FloorPage() {
       const practiceShop = stored.shops.find((shop) => shop.id === stored.activeShopId);
       setPracticeShopName(practiceShop?.name ?? 'Practice shop');
       setRailRatio(practiceShop?.railRatio ?? 0.4);
-      setSendThreshold(practiceShop?.sendOnlineThresholdGbp ?? 10);
+      setSendThreshold(practiceShop?.sendOnlineThresholdGbp ?? 25);
       setBag(stored.items.filter((item) => item.shopId === stored.activeShopId).map(toBagItem));
     }
   }, [workspace.mode]);
@@ -545,12 +546,23 @@ export default function FloorPage() {
               </p>
             </div>
           </div>
-          <p className="text-xs text-gray-500 mt-2">{advice.priceGuideLabel}</p>
-
-          {advice.sellOnline && (
+          {advice.sellOnline && category && condition && (
             <div className="mt-3 rounded-xl border-2 border-amber-400 bg-amber-50 p-4">
               <p className="font-bold text-amber-950">Send online</p>
               <p className="text-sm text-amber-950 mt-1">{advice.onlineNote}</p>
+              <p className="text-xs text-amber-900 mt-2">The shop decides. Nothing is listed until you use the form below.</p>
+              <ListOnlinePanel
+                brand={brand}
+                category={category}
+                condition={condition}
+                sizeLabel={sizeLabel}
+                style={style}
+                shopName={shopName}
+                town={workspace.mode === 'remote'
+                  ? (workspace.activeShop?.town ?? '')
+                  : (loadPractice().shops.find((shop) => shop.id === loadPractice().activeShopId)?.town ?? '')}
+                askingGbp={quote.onlineValueGbp ?? advice.suggestedPriceGbp ?? 0}
+              />
             </div>
           )}
           {!advice.sellOnline && <p className="mt-3 text-sm text-gray-600">{advice.onlineNote}</p>}

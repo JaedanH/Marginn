@@ -22,6 +22,9 @@ export interface CharityShop {
   listing_max_age_days: number;
   rail_ratio?: number;
   send_online_threshold_gbp?: number;
+  postage_gbp?: number;
+  /** Fraction, 0.06 = 6%. Not collected. */
+  commission_rate?: number;
 }
 
 export interface CharityMembership {
@@ -102,7 +105,7 @@ export async function loadOrganisation(id: string): Promise<CharityOrganisation 
 export async function loadShops(organisationId: string): Promise<CharityShop[]> {
   const { data, error } = await supabase
     .from('charity_shops')
-    .select('id, organisation_id, name, town, postcode, address, opening_hours, public_listing, listing_max_age_days, rail_ratio, send_online_threshold_gbp')
+    .select('id, organisation_id, name, town, postcode, address, opening_hours, public_listing, listing_max_age_days, rail_ratio, send_online_threshold_gbp, postage_gbp, commission_rate')
     .eq('organisation_id', organisationId)
     .order('name');
   if (error) throw error;
@@ -290,6 +293,8 @@ export async function updateShopListing(input: {
   listingMaxAgeDays: number;
   railRatio?: number;
   sendOnlineThresholdGbp?: number;
+  postageGbp?: number;
+  commissionRate?: number;
 }): Promise<void> {
   const days = Math.min(60, Math.max(1, Math.round(input.listingMaxAgeDays) || 14));
   const { error } = await supabase
@@ -303,6 +308,8 @@ export async function updateShopListing(input: {
       listing_max_age_days: days,
       rail_ratio: input.railRatio,
       send_online_threshold_gbp: input.sendOnlineThresholdGbp,
+      postage_gbp: input.postageGbp,
+      commission_rate: input.commissionRate,
     })
     .eq('id', input.shopId);
   if (error) throw error;

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { practiceListings } from '../../charity/marketplace';
 import Header from '../../components/feature/Header';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -23,6 +24,7 @@ import { errorText, saveResellerSearch } from '../../charity/api';
 
 export default function BrowsePage() {
   const [params, setParams] = useSearchParams();
+  const channel = params.get('channel') === 'online' ? 'online' : 'rail';
   const { user } = useAuth();
   const { showToast } = useToast();
   const [filters, setFilters] = useState<RailFilters>(() => filtersFromParams(params));
@@ -53,6 +55,7 @@ export default function BrowsePage() {
     (Object.keys(filters) as Array<keyof RailFilters>).forEach((key) => {
       if (filters[key]) next.set(key, filters[key]);
     });
+    if (channel === 'online') next.set('channel', 'online');
     setParams(next);
     setFilters({ ...filters });
   };
@@ -71,19 +74,21 @@ export default function BrowsePage() {
     <div className="min-h-screen bg-[#f6f4f0]">
       <Header />
       <main className="max-w-6xl mx-auto px-4 py-8">
-        <p className="text-xs font-semibold uppercase tracking-widest text-[#1a3d2b]">Live rail</p>
-        <h1 className="text-3xl font-bold mt-1">What’s on charity shop rails today</h1>
+        <p className="text-xs font-semibold uppercase tracking-widest text-[#1a3d2b]">{channel === 'online' ? 'High value' : 'Live rail'}</p>
+        <h1 className="text-3xl font-bold mt-1">{channel === 'online' ? 'Online listings' : 'What’s on charity shop rails today'}</h1>
         <p className="text-sm text-gray-600 mt-2 max-w-2xl">
-          These are the prices on the ticket, from shops that chose to list them. The online estimate and the send-online flag are not shown.
-          Pieces are in the shop only and may already have sold.
+          {channel === 'online'
+            ? 'Pieces a shop chose to list after a high-value flag. The price is the shop’s asking price. Reserve to collect, or buy to have it posted. eBay cross-listing stays in the sandbox until that shop connects.'
+            : 'These are the prices on the ticket, from shops that chose to list them. The online estimate and the send-online flag are not shown. Pieces are in the shop only and may already have sold.'}
         </p>
 
-        {source === 'practice' && (
+        {channel === 'rail' && source === 'practice' && (
           <p className="mt-4 text-sm bg-amber-50 border border-amber-200 text-amber-950 rounded-lg px-4 py-3">
             Practice rail on this browser. These cards are not a live charity listing. A shop’s public rail stays off until they opt in, and only after the database migration is applied.
           </p>
         )}
 
+        {channel === 'rail' && (
         <form onSubmit={apply} className="mt-6 bg-white border border-gray-200 rounded-xl p-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Town" value={filters.town} onChange={(town) => setFilters({ ...filters, town })} />
           <Field label="Postcode" value={filters.postcode} onChange={(postcode) => setFilters({ ...filters, postcode })} />
@@ -113,25 +118,48 @@ export default function BrowsePage() {
             Distance in miles is not available. Shops are not geocoded, so filter by town or postcode. No radius is being guessed.
           </p>
         </form>
+        )}
 
         <div className="mt-4 flex flex-wrap gap-3 text-sm">
+          <Link to="/browse" className={`pb-1 ${channel === 'rail' ? 'font-semibold text-[#1a3d2b] border-b-2 border-[#1a3d2b]' : 'text-gray-500'}`}>Shop rail</Link>
+          <Link to="/browse?channel=online" className={`pb-1 ${channel === 'online' ? 'font-semibold text-[#1a3d2b] border-b-2 border-[#1a3d2b]' : 'text-gray-500'}`}>Online / high value</Link>
           {user ? (
             <button type="button" onClick={() => void saveSearch()} className="font-semibold text-[#1a3d2b]">
               Save this search
             </button>
           ) : (
-            <Link to="/signup?next=/browse" className="font-semibold text-[#1a3d2b]">Sign in to save this search</Link>
+            <Link to="/signup?next=/browse" className="text-gray-600">Sign in to save this search</Link>
           )}
           <Link to="/browse/saved" className="text-gray-600">Saved searches</Link>
           <Link to="/reseller-pro" className="text-gray-600">Reseller Pro (placeholder)</Link>
         </div>
 
-        {loading && <p className="mt-8 text-sm text-gray-500">Loading the rail…</p>}
-        {!loading && items.length === 0 && (
+        {channel === 'online' && (
+          <ul className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {practiceListings('listed').length === 0 && (
+              <li className="bg-white border border-gray-200 rounded-xl p-6 text-sm text-gray-600">
+                No high-value listings yet. A shop flags an item on the floor, then lists it. eBay cross-listing stays in the sandbox until that shop connects.
+              </li>
+            )}
+            {practiceListings('listed').map((item) => (
+              <li key={item.id}>
+                <Link to={`/browse/listing/${item.id}`} className="block bg-white border border-gray-200 rounded-xl p-4 h-full">
+                  <p className="text-xs uppercase tracking-widest text-[#1a3d2b]">Online</p>
+                  <p className="font-semibold mt-1">{item.title}</p>
+                  <p className="text-2xl font-bold mt-2">£{item.priceGbp.toFixed(2)}</p>
+                  <p className="text-xs text-gray-500 mt-1">{item.shopName} · {item.condition}</p>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        {channel === 'rail' && loading && <p className="mt-8 text-sm text-gray-500">Loading the rail…</p>}
+        {channel === 'rail' && !loading && items.length === 0 && (
           <p className="mt-8 bg-white border border-gray-200 rounded-xl p-6 text-sm text-gray-600">
             Nothing is listed. Shops opt in from their shop settings. Sold, hidden, and items older than the shop’s window (14 days unless they change it) stay off this page.
           </p>
         )}
+        {channel === 'rail' && (
         <ul className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {items.map((item) => (
             <li key={item.id}>
@@ -158,6 +186,7 @@ export default function BrowsePage() {
             </li>
           ))}
         </ul>
+        )}
       </main>
     </div>
   );

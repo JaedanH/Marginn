@@ -35,11 +35,14 @@ import WaitlistPage from '../pages/waitlist/page';
 import PartnerPage from '../pages/partner/page';
 import SharedScanPage from '../pages/share/scan-page';
 import BrowsePage from '../pages/browse/page';
+import MarketplaceListingPage from '../pages/browse/listing-page';
 import BrowseItemPage from '../pages/browse/item-page';
 import SavedSearchesPage from '../pages/browse/saved-page';
 import ResellerProPage from '../pages/browse/reseller-pro-page';
 import ReservationsPage from '../pages/charity/ReservationsPage';
 import InsightsPage from '../pages/charity/InsightsPage';
+import FulfilmentPage from '../pages/charity/FulfilmentPage';
+import EbayConnectPage from '../pages/charity/EbayConnectPage';
 
 function HomeRoute() {
   const { loading } = useAuth();
@@ -83,6 +86,7 @@ const routes: RouteObject[] = [
       { path: '/', element: <HomeRoute /> },
       { path: '/browse', element: <BrowsePage /> },
       { path: '/browse/saved', element: <SavedSearchesPage /> },
+      { path: '/browse/listing/:listingId', element: <MarketplaceListingPage /> },
       { path: '/browse/:itemId', element: <BrowseItemPage /> },
       { path: '/reseller-pro', element: <ResellerProPage /> },
       { path: '/shop', element: <FloorPage /> },
@@ -91,6 +95,8 @@ const routes: RouteObject[] = [
       { path: '/shop/team', element: <CharityTeamPage /> },
       { path: '/shop/reservations', element: <ReservationsPage /> },
       { path: '/shop/insights', element: <InsightsPage /> },
+      { path: '/shop/fulfilment', element: <FulfilmentPage /> },
+      { path: '/shop/ebay', element: <EbayConnectPage /> },
       {
         path: '/shop/setup',
         element: (
