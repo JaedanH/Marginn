@@ -78,6 +78,8 @@ export default function FloorPage() {
   const [remoteSessionId, setRemoteSessionId] = useState<string | null>(null);
   const [practiceShopName, setPracticeShopName] = useState('Practice shop');
   const [printJob, setPrintJob] = useState<PriceTicket[] | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
+  const libraryRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (workspace.mode === 'practice' || workspace.mode === 'offline') {
@@ -198,18 +200,21 @@ export default function FloorPage() {
       const result = await identifyPhotos(shots, { clip });
       setPhotoWasRead(true);
       if (result.category.value) setCategory(result.category.value);
-      setBrand(result.brand.value);
+      const hinted = brand.trim();
+      if (result.brand.value) setBrand(result.brand.value);
+      else if (!hinted) setBrand('');
       setRawOcr(result.rawOcr);
       if (result.sizeLabel.value) setSizeLabel(result.sizeLabel.value);
       if (result.style.value) setStyle(result.style.value);
       setConf({
         category: result.category.confidence,
-        brand: result.brand.confidence,
+        brand: result.brand.value ? result.brand.confidence : hinted ? 1 : result.brand.confidence,
         size: result.sizeLabel.confidence,
         material: result.material.confidence,
         condition: result.condition.confidence,
       });
-      const query = [result.brand.value, result.category.value].filter(Boolean).join(' ');
+      const pricedBrand = result.brand.value || hinted;
+      const query = [pricedBrand, result.category.value].filter(Boolean).join(' ');
       const ebay = await fetchEbayActiveMedian(query);
       setEbayMedian(ebay.medianGbp);
       setEbayCount(ebay.count);
@@ -249,6 +254,16 @@ export default function FloorPage() {
     setCaptureKey((key) => key + 1);
     setIdNote('Next item. Photo, confirm, print.');
     if (fileRef.current) fileRef.current.value = '';
+    if (libraryRef.current) libraryRef.current.value = '';
+  };
+
+  const readChosenPhoto = (file: File | null) => {
+    if (!file || !file.type.startsWith('image/')) return;
+    if (file.size > 10 * 1024 * 1024) {
+      showToast('Photo must be under 10MB', 'error');
+      return;
+    }
+    void identify([{ role: 'front', file }], false);
   };
 
   const addToBag = async () => {
@@ -445,13 +460,69 @@ export default function FloorPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-6">
         <section className="rounded-card bg-white p-4 shadow-card sm:p-6">
+          <div>
+            <label className="btn-primary min-h-11 w-full cursor-pointer rounded-full text-base">
+              {identifying ? 'Reading labels…' : 'Take a photo'}
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="sr-only"
+                onChange={(event) => {
+                  readChosenPhoto(event.target.files?.[0] ?? null);
+                  event.target.value = '';
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              className="mt-2 min-h-11 w-full text-sm font-semibold text-brand-700 underline"
+              onClick={() => libraryRef.current?.click()}
+            >
+              Upload from library
+            </button>
+            <input
+              ref={libraryRef}
+              type="file"
+              accept="image/*"
+              className="sr-only"
+              onChange={(event) => {
+                readChosenPhoto(event.target.files?.[0] ?? null);
+                event.target.value = '';
+              }}
+            />
+            <label className="mt-3 block text-xs font-medium text-stone-500">
+              Brand (optional)
+              <input
+                className="mt-1 block min-h-11 w-56 rounded-full border border-stone-200 px-3 text-sm text-stone-700"
+                value={brand}
+                onChange={(event) => {
+                  setBrand(event.target.value);
+                  setConf((current) => ({ ...current, brand: event.target.value.trim() ? 1 : 0 }));
+                }}
+                placeholder="If you know it"
+              />
+            </label>
+            {preview && (
+              <img src={preview} alt="Front of the donation" className="mt-3 max-h-40 rounded-3xl object-contain" />
+            )}
+            <p className="mt-2 text-xs text-gray-500">{photoWasRead ? 'Open-model read — confirm highlighted fields' : 'Not read yet'}</p>
+            <p className="mt-2 text-sm text-gray-600">{idNote}</p>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary mt-4 min-h-11 w-full rounded-full"
+            aria-expanded={manualOpen}
+            onClick={() => setManualOpen((open) => !open)}
+          >
+            {manualOpen ? 'Hide typed fields' : 'Type it in instead'}
+          </button>
+          {manualOpen && (
+          <>
+          <div className="mt-4">
           <GuidedCapture key={captureKey} busy={identifying} onPhotos={(shots, options) => void identify(shots, options.clip)} />
-          {preview && (
-            <img src={preview} alt="Front of the donation" className="mt-3 max-h-40 rounded-lg object-contain" />
-          )}
-          <p className="mt-2 text-xs text-gray-500">{photoWasRead ? 'Open-model read — confirm highlighted fields' : 'Not read yet'}</p>
-          <p className="mt-2 text-sm text-gray-600">{idNote}</p>
-
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
             <label className={`text-sm font-medium ${conf.category != null && conf.category < LOW_CONFIDENCE ? 'text-amber-800' : ''}`}>
               Category {conf.category != null ? `(${Math.round(conf.category * 100)}% confidence)` : ''}
@@ -520,6 +591,8 @@ export default function FloorPage() {
               />
             </label>
           </div>
+          </>
+          )}
 
           <h2 className="mt-6 text-sm font-semibold uppercase tracking-[0.16em] text-brand-600">Scan result</h2>
           <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
