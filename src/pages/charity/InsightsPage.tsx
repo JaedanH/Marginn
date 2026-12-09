@@ -69,7 +69,7 @@ export default function InsightsPage() {
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="bg-white border border-gray-200 rounded-xl p-4">
+    <div className="rounded-card border border-brand-100 bg-white p-4 shadow-card">
       <p className="text-xl font-bold">{value}</p>
       <p className="text-xs text-gray-500 mt-1">{label}</p>
     </div>

@@ -31,7 +31,7 @@ export default function ListOnlinePanel(props: {
 
   return (
     <form
-      className="mt-3 rounded-xl border border-[#1a3d2b] bg-white p-4 space-y-3"
+      className="mt-3 rounded-card border border-brand-200 bg-white p-4 shadow-card space-y-3"
       onSubmit={(event) => {
         event.preventDefault();
         setBusy(true);
@@ -74,7 +74,7 @@ export default function ListOnlinePanel(props: {
       <p className="text-xs text-gray-500">
         {CATEGORY_LABELS[props.category]} · {props.condition} · {props.sizeLabel || 'size not set'} · {props.shopName}
       </p>
-      <button type="submit" disabled={busy} className="bg-[#1a3d2b] text-white text-sm font-semibold px-4 py-2 rounded-md disabled:opacity-50">
+      <button type="submit" disabled={busy} className="btn-primary disabled:opacity-50">
         {busy ? 'Listing…' : 'List on Marginn and eBay'}
       </button>
       {note && <p className="text-sm text-gray-700">{note}</p>}

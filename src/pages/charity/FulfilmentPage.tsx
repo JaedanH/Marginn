@@ -3,6 +3,7 @@ import CharityShell from './CharityShell';
 import { useCharityWorkspace } from '../../charity/useCharityWorkspace';
 import { collectPracticeListing, markPracticePosted, practiceListings } from '../../charity/marketplace';
 import { withdrawEbayOffer } from '../../charity/ebaySell';
+import { Badge } from '../../components/ui/market';
 
 export default function FulfilmentPage() {
   const workspace = useCharityWorkspace();
@@ -14,20 +15,30 @@ export default function FulfilmentPage() {
 
   return (
     <CharityShell notice={workspace.notice}>
-      <h1 className="text-2xl font-bold">Pick and post</h1>
-      <p className="text-sm text-gray-600 mt-1 mb-4 max-w-2xl">
+      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-600">Shop fulfilment</p>
+      <h1 className="mt-1 text-2xl font-bold tracking-tight">Pick and post</h1>
+      <p className="mb-4 mt-1 max-w-2xl text-sm text-stone-600">
         Sold items to post, and reserved items to hand over with the collection code. eBay is marked not connected until sandbox OAuth is completed, so withdrawing the other channel is recorded here only.
       </p>
-      {message && <p className="mb-3 text-sm">{message}</p>}
+      {message && <p className="mb-3 rounded-2xl bg-brand-50 px-4 py-3 text-sm text-brand-700">{message}</p>}
       <ul className="space-y-3">
-        {open.length === 0 && <li className="bg-white border border-gray-200 rounded-xl p-4 text-sm text-gray-600">Nothing to fulfil.</li>}
+        {open.length === 0 && (
+          <li className="rounded-card border border-dashed border-brand-200 bg-white p-8 text-center text-sm text-stone-600 shadow-card">
+            Nothing to fulfil.
+          </li>
+        )}
         {open.map((row) => (
-          <li key={row.id} className="bg-white border border-gray-200 rounded-xl p-4 text-sm">
-            <p className="font-semibold">{row.title}</p>
-            <p className="text-gray-600">{row.status} · {row.fulfilment} · eBay {row.ebayStatus.replace('_', ' ')}</p>
+          <li key={row.id} className="rounded-card bg-white p-4 shadow-card">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="font-semibold">{row.title}</p>
+                <p className="mt-1 text-sm text-stone-600">{row.fulfilment} · eBay {row.ebayStatus.replaceAll('_', ' ')}</p>
+              </div>
+              <Badge>{row.status === 'reserved' ? 'Reserve' : row.status}</Badge>
+            </div>
             {row.status === 'sold' && row.fulfilment === 'post' && !row.trackingNumber && (
               <form
-                className="mt-2 flex gap-2"
+                className="mt-3 flex flex-col gap-2 sm:flex-row"
                 onSubmit={(event) => {
                   event.preventDefault();
                   const number = tracking[row.id] ?? '';
@@ -39,19 +50,19 @@ export default function FulfilmentPage() {
                 }}
               >
                 <input
-                  className="border border-gray-300 rounded-md px-3 py-2"
+                  className="field-input mt-0 min-h-12 flex-1"
                   placeholder="Tracking number"
                   value={tracking[row.id] ?? ''}
                   onChange={(event) => setTracking((current) => ({ ...current, [row.id]: event.target.value }))}
                 />
-                <button type="submit" className="bg-[#1a3d2b] text-white px-3 py-2 rounded-md">Mark posted</button>
+                <button type="submit" className="btn-primary">Mark posted</button>
               </form>
             )}
-            {row.trackingNumber && <p className="mt-2 text-gray-700">Tracking {row.trackingNumber}</p>}
-            {row.status === 'sold' && row.fulfilment === 'collect' && <p className="mt-2 text-gray-700">Collected in the shop.</p>}
+            {row.trackingNumber && <p className="mt-3 text-sm font-medium text-brand-700">Tracking {row.trackingNumber}</p>}
+            {row.status === 'sold' && row.fulfilment === 'collect' && <p className="mt-3 text-sm font-medium text-brand-700">Collected in the shop.</p>}
             {row.status === 'reserved' && (
               <form
-                className="mt-2 flex gap-2"
+                className="mt-3 flex flex-col gap-2 sm:flex-row"
                 onSubmit={(event) => {
                   event.preventDefault();
                   try {
@@ -66,12 +77,12 @@ export default function FulfilmentPage() {
                 }}
               >
                 <input
-                  className="border border-gray-300 rounded-md px-3 py-2"
+                  className="field-input mt-0 min-h-12 flex-1"
                   placeholder="Collection code"
                   value={codes[row.id] ?? ''}
                   onChange={(event) => setCodes((current) => ({ ...current, [row.id]: event.target.value }))}
                 />
-                <button type="submit" className="bg-[#1a3d2b] text-white px-3 py-2 rounded-md">Collect</button>
+                <button type="submit" className="btn-primary">Collect</button>
               </form>
             )}
           </li>

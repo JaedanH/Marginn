@@ -405,12 +405,12 @@ export default function FloorPage() {
       <PriceTickets tickets={printJob ?? []} shopName={shopName} />
       <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
         <div>
-          <p className="text-xs uppercase tracking-widest text-[#1a3d2b] font-semibold">Pricing floor</p>
-          <h1 className="text-2xl font-bold mt-1">{shopName}</h1>
-          <p className="text-sm text-gray-600 mt-1">Photo, confirm, print, next item. One shift is enough to learn it.</p>
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-600">Pricing floor</p>
+          <h1 className="mt-1 text-3xl font-bold tracking-tight">{shopName}</h1>
+          <p className="mt-1 text-sm text-stone-600">Photo, confirm, print, next item. One shift is enough to learn it.</p>
         </div>
         {workspace.mode === 'setup' && (
-          <Link to="/shop/setup" className="bg-[#1a3d2b] text-white text-sm font-semibold px-4 py-2 rounded-md">
+          <Link to="/shop/setup" className="btn-primary">
             Set up this charity
           </Link>
         )}
@@ -436,15 +436,15 @@ export default function FloorPage() {
         )}
       </div>
 
-      <ol className="flex flex-wrap gap-2 mb-5 text-xs font-semibold uppercase tracking-wide text-gray-500">
-        <li className="bg-white border border-gray-200 rounded-full px-3 py-1">1 Photo</li>
-        <li className="bg-white border border-gray-200 rounded-full px-3 py-1">2 Confirm</li>
-        <li className="bg-white border border-gray-200 rounded-full px-3 py-1">3 Print</li>
-        <li className="bg-white border border-gray-200 rounded-full px-3 py-1">4 Next item</li>
+      <ol className="mb-5 flex flex-wrap gap-2 text-xs font-semibold uppercase tracking-wide text-brand-700">
+        <li className="rounded-full bg-white px-3 py-2 shadow-sm">1 Photo</li>
+        <li className="rounded-full bg-white px-3 py-2 shadow-sm">2 Confirm</li>
+        <li className="rounded-full bg-white px-3 py-2 shadow-sm">3 Print</li>
+        <li className="rounded-full bg-white px-3 py-2 shadow-sm">4 Next item</li>
       </ol>
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-6">
-        <section className="bg-white border border-gray-200 rounded-2xl p-4 sm:p-6">
+        <section className="rounded-card bg-white p-4 shadow-card sm:p-6">
           <GuidedCapture key={captureKey} busy={identifying} onPhotos={(shots, options) => void identify(shots, options.clip)} />
           {preview && (
             <img src={preview} alt="Front of the donation" className="mt-3 max-h-40 rounded-lg object-contain" />
@@ -456,7 +456,7 @@ export default function FloorPage() {
             <label className={`text-sm font-medium ${conf.category != null && conf.category < LOW_CONFIDENCE ? 'text-amber-800' : ''}`}>
               Category {conf.category != null ? `(${Math.round(conf.category * 100)}% confidence)` : ''}
               <select
-                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5 bg-white text-base"
+                className="field-input"
                 value={category}
                 onChange={(event) => setCategory(event.target.value as ShopCategory | '')}
               >
@@ -471,7 +471,7 @@ export default function FloorPage() {
             <label className={`text-sm font-medium ${conf.condition != null && conf.condition < LOW_CONFIDENCE ? 'text-amber-800' : ''}`}>
               Condition {conf.condition != null && conf.condition < LOW_CONFIDENCE ? '(not read — tap one)' : ''}
               <select
-                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5 bg-white text-base"
+                className="field-input"
                 value={condition}
                 onChange={(event) => setCondition(event.target.value as ShopCondition | '')}
               >
@@ -489,7 +489,7 @@ export default function FloorPage() {
                 ? `(${Math.round((conf.brand ?? 0) * 100)}% — the word is on the label)`
                 : '(unknown — confirm or leave blank)'}
               <input
-                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5"
+                className="field-input"
                 value={brand}
                 onChange={(event) => {
                   setBrand(event.target.value);
@@ -504,7 +504,7 @@ export default function FloorPage() {
             <label className="text-sm font-medium">
               Style
               <input
-                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5"
+                className="field-input"
                 value={style}
                 onChange={(event) => setStyle(event.target.value)}
                 placeholder="Optional"
@@ -513,7 +513,7 @@ export default function FloorPage() {
             <label className="text-sm font-medium">
               Size
               <input
-                className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2.5"
+                className="field-input"
                 value={sizeLabel}
                 onChange={(event) => setSizeLabel(event.target.value)}
                 placeholder="If you can read it"
@@ -521,8 +521,9 @@ export default function FloorPage() {
             </label>
           </div>
 
-          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="rounded-xl bg-[#1a3d2b] text-white p-4">
+          <h2 className="mt-6 text-sm font-semibold uppercase tracking-[0.16em] text-brand-600">Scan result</h2>
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-card bg-brand-600 p-5 text-white shadow-card">
               <p className="text-xs uppercase tracking-widest text-white/70">Quick-sale rail · about 14 days</p>
               <p className="text-4xl font-bold mt-1">{advice.suggestedPriceGbp == null ? '—' : formatGbp(advice.suggestedPriceGbp)}</p>
               <p className="text-sm text-white/80 mt-1">
@@ -531,7 +532,7 @@ export default function FloorPage() {
                   : 'Confirm category and condition'}
               </p>
             </div>
-            <div className="rounded-xl border border-gray-200 p-4">
+            <div className="rounded-card border border-brand-100 bg-paper p-5">
               <p className="text-xs uppercase tracking-widest text-gray-500">
                 {quote.onlineOrigin === 'ebay-active' ? 'eBay active asking price' : quote.onlineOrigin === 'seed' ? 'Seed table estimate' : 'Online figure'}
               </p>
@@ -547,10 +548,10 @@ export default function FloorPage() {
             </div>
           </div>
           {advice.sellOnline && category && condition && (
-            <div className="mt-3 rounded-xl border-2 border-amber-400 bg-amber-50 p-4">
-              <p className="font-bold text-amber-950">Send online</p>
-              <p className="text-sm text-amber-950 mt-1">{advice.onlineNote}</p>
-              <p className="text-xs text-amber-900 mt-2">The shop decides. Nothing is listed until you use the form below.</p>
+            <div className="mt-3 rounded-card border-2 border-brand-600 bg-brand-50 p-4">
+              <p className="font-bold text-brand-700">Send online</p>
+              <p className="mt-1 text-sm text-brand-700">{advice.onlineNote}</p>
+              <p className="mt-2 text-xs text-brand-700">The shop decides. Nothing is listed until you use the form below.</p>
               <ListOnlinePanel
                 brand={brand}
                 category={category}
@@ -593,7 +594,7 @@ export default function FloorPage() {
                 <label className="text-sm font-medium block">
                   Donor reference
                   <input
-                    className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2"
+                    className="field-input"
                     value={donorReference}
                     maxLength={80}
                     onChange={(event) => setDonorReference(event.target.value)}
@@ -617,7 +618,7 @@ export default function FloorPage() {
                 const ticket = currentTicket();
                 if (ticket) setPrintJob([ticket]);
               }}
-              className="border border-black text-black font-semibold py-3 rounded-md disabled:opacity-40"
+              className="btn-secondary"
             >
               Print ticket
             </button>
@@ -625,34 +626,34 @@ export default function FloorPage() {
               type="button"
               onClick={() => void addToBag()}
               disabled={saving || !ready}
-              className="bg-black text-white font-semibold py-3 rounded-md disabled:opacity-40"
+              className="btn-primary"
             >
               {saving ? 'Saving…' : 'Next item'}
             </button>
           </div>
         </section>
 
-        <aside className="bg-white border border-gray-200 rounded-2xl p-4 sm:p-5 h-fit lg:sticky lg:top-24">
+        <aside className="h-fit rounded-card bg-white p-4 shadow-card sm:p-5 lg:sticky lg:top-28">
           <label className="text-sm font-medium block">
             Bag name
             <input
-              className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2"
+              className="field-input"
               value={sessionLabel}
               onChange={(event) => setSessionLabel(event.target.value)}
             />
           </label>
           <div className="mt-4 grid grid-cols-3 gap-2 text-center">
-            <div>
-              <p className="text-xl font-bold">{bag.length}</p>
-              <p className="text-xs text-gray-500">Items</p>
+            <div className="rounded-2xl bg-brand-50 p-3">
+              <p className="text-xl font-bold text-brand-700">{bag.length}</p>
+              <p className="text-xs text-stone-600">Items</p>
             </div>
-            <div>
-              <p className="text-xl font-bold">{formatGbp(railTotal)}</p>
-              <p className="text-xs text-gray-500">Rail total</p>
+            <div className="rounded-2xl bg-brand-50 p-3">
+              <p className="text-xl font-bold text-brand-700">{formatGbp(railTotal)}</p>
+              <p className="text-xs text-stone-600">Rail total</p>
             </div>
-            <div>
-              <p className="text-xl font-bold">{onlineCount}</p>
-              <p className="text-xs text-gray-500">Send online</p>
+            <div className="rounded-2xl bg-brand-50 p-3">
+              <p className="text-xl font-bold text-brand-700">{onlineCount}</p>
+              <p className="text-xs text-stone-600">Send online</p>
             </div>
           </div>
           <ul className="mt-4 divide-y divide-gray-100 max-h-80 overflow-auto">
@@ -673,7 +674,7 @@ export default function FloorPage() {
                   <p className="font-semibold text-sm">{item.price == null ? '—' : formatGbp(item.price)}</p>
                 </div>
                 {item.sendOnline && (
-                  <p className="text-xs font-semibold text-amber-800 mt-1">
+                  <p className="mt-1 text-xs font-semibold text-brand-700">
                     Send online · {onlineBagText(item)}
                   </p>
                 )}
@@ -685,7 +686,7 @@ export default function FloorPage() {
               type="button"
               disabled={bag.length === 0}
               onClick={() => setPrintJob(bag.map((item) => ({ ...item })))}
-              className="w-full border border-gray-300 rounded-md py-2 text-sm font-medium disabled:opacity-40"
+              className="btn-secondary w-full"
             >
               Print tickets for this bag
             </button>
@@ -693,11 +694,11 @@ export default function FloorPage() {
               type="button"
               disabled={bag.length === 0}
               onClick={exportBag}
-              className="w-full border border-gray-300 rounded-md py-2 text-sm font-medium disabled:opacity-40"
+              className="btn-secondary w-full"
             >
               Download CSV for the till
             </button>
-            <button type="button" onClick={() => void newBag()} className="w-full border border-gray-300 rounded-md py-2 text-sm font-medium">
+            <button type="button" onClick={() => void newBag()} className="btn-secondary w-full">
               Start a new bag
             </button>
           </div>

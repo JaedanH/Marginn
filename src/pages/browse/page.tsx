@@ -21,6 +21,7 @@ import {
   type RailFilters,
 } from '../../charity/publicRail';
 import { errorText, saveResellerSearch } from '../../charity/api';
+import { Badge, CardSkeleton, EmptyState, PhotoFrame, PriceChip } from '../../components/ui/market';
 
 export default function BrowsePage() {
   const [params, setParams] = useSearchParams();
@@ -71,11 +72,11 @@ export default function BrowsePage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#f6f4f0]">
+    <div className="min-h-screen bg-paper">
       <Header />
-      <main className="max-w-6xl mx-auto px-4 py-8">
-        <p className="text-xs font-semibold uppercase tracking-widest text-[#1a3d2b]">{channel === 'online' ? 'High value' : 'Live rail'}</p>
-        <h1 className="text-3xl font-bold mt-1">{channel === 'online' ? 'Online listings' : 'What’s on charity shop rails today'}</h1>
+      <main className="mx-auto max-w-6xl px-4 py-8">
+        <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-600">{channel === 'online' ? 'High value' : 'Live rail'}</p>
+        <h1 className="mt-1 text-3xl font-bold tracking-tight">{channel === 'online' ? 'Online listings' : 'What’s on charity shop rails today'}</h1>
         <p className="text-sm text-gray-600 mt-2 max-w-2xl">
           {channel === 'online'
             ? 'Pieces a shop chose to list after a high-value flag. The price is the shop’s asking price. Reserve to collect, or buy to have it posted. eBay cross-listing stays in the sandbox until that shop connects.'
@@ -83,13 +84,13 @@ export default function BrowsePage() {
         </p>
 
         {channel === 'rail' && source === 'practice' && (
-          <p className="mt-4 text-sm bg-amber-50 border border-amber-200 text-amber-950 rounded-lg px-4 py-3">
+          <p className="mt-4 rounded-2xl border border-brand-200 bg-brand-50 px-4 py-3 text-sm text-brand-700">
             Practice rail on this browser. These cards are not a live charity listing. A shop’s public rail stays off until they opt in, and only after the database migration is applied.
           </p>
         )}
 
         {channel === 'rail' && (
-        <form onSubmit={apply} className="mt-6 bg-white border border-gray-200 rounded-xl p-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <form onSubmit={apply} className="mt-6 grid gap-3 rounded-card border border-brand-100 bg-white p-4 shadow-card sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Town" value={filters.town} onChange={(town) => setFilters({ ...filters, town })} />
           <Field label="Postcode" value={filters.postcode} onChange={(postcode) => setFilters({ ...filters, postcode })} />
           <label className="text-sm font-medium">
@@ -110,7 +111,7 @@ export default function BrowsePage() {
           <Field label="Min £" value={filters.minPrice} onChange={(minPrice) => setFilters({ ...filters, minPrice })} />
           <Field label="Max £" value={filters.maxPrice} onChange={(maxPrice) => setFilters({ ...filters, maxPrice })} />
           <div className="flex items-end">
-            <button type="submit" className="bg-[#1a3d2b] text-white text-sm font-semibold px-4 py-2 rounded-md">
+            <button type="submit" className="btn-primary min-h-11 px-4">
               Show newest
             </button>
           </div>
@@ -121,10 +122,10 @@ export default function BrowsePage() {
         )}
 
         <div className="mt-4 flex flex-wrap gap-3 text-sm">
-          <Link to="/browse" className={`pb-1 ${channel === 'rail' ? 'font-semibold text-[#1a3d2b] border-b-2 border-[#1a3d2b]' : 'text-gray-500'}`}>Shop rail</Link>
-          <Link to="/browse?channel=online" className={`pb-1 ${channel === 'online' ? 'font-semibold text-[#1a3d2b] border-b-2 border-[#1a3d2b]' : 'text-gray-500'}`}>Online / high value</Link>
+          <Link to="/browse" className={`min-h-11 border-b-2 pb-1 ${channel === 'rail' ? 'border-brand-600 font-semibold text-brand-700' : 'border-transparent text-stone-500'}`}>Shop rail</Link>
+          <Link to="/browse?channel=online" className={`min-h-11 border-b-2 pb-1 ${channel === 'online' ? 'border-brand-600 font-semibold text-brand-700' : 'border-transparent text-stone-500'}`}>Online / high value</Link>
           {user ? (
-            <button type="button" onClick={() => void saveSearch()} className="font-semibold text-[#1a3d2b]">
+            <button type="button" onClick={() => void saveSearch()} className="font-semibold text-brand-700">
               Save this search
             </button>
           ) : (
@@ -135,52 +136,61 @@ export default function BrowsePage() {
         </div>
 
         {channel === 'online' && (
-          <ul className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <ul className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-3 lg:gap-4">
             {practiceListings('listed').length === 0 && (
-              <li className="bg-white border border-gray-200 rounded-xl p-6 text-sm text-gray-600">
-                No high-value listings yet. A shop flags an item on the floor, then lists it. eBay cross-listing stays in the sandbox until that shop connects.
-              </li>
+              <EmptyState
+                title="No high-value listings yet"
+                body="A shop flags an item on the floor, then lists it. eBay cross-listing stays in the sandbox until that shop connects."
+              />
             )}
             {practiceListings('listed').map((item) => (
               <li key={item.id}>
-                <Link to={`/browse/listing/${item.id}`} className="block bg-white border border-gray-200 rounded-xl p-4 h-full">
-                  <p className="text-xs uppercase tracking-widest text-[#1a3d2b]">Online</p>
-                  <p className="font-semibold mt-1">{item.title}</p>
-                  <p className="text-2xl font-bold mt-2">£{item.priceGbp.toFixed(2)}</p>
-                  <p className="text-xs text-gray-500 mt-1">{item.shopName} · {item.condition}</p>
+                <Link to={`/browse/listing/${item.id}`} className="block h-full overflow-hidden rounded-card bg-white shadow-card">
+                  <div className="relative aspect-[3/4]">
+                    <PhotoFrame alt="" />
+                    <div className="absolute left-3 top-3"><Badge>High value</Badge></div>
+                    <div className="absolute bottom-3 left-3"><PriceChip kind="online">Online £{item.priceGbp.toFixed(2)}</PriceChip></div>
+                  </div>
+                  <div className="p-3 sm:p-4">
+                    <p className="font-semibold leading-snug">{item.title}</p>
+                    <p className="mt-1 text-xs text-stone-500">{item.shopName} · {item.condition}</p>
+                  </div>
                 </Link>
               </li>
             ))}
           </ul>
         )}
-        {channel === 'rail' && loading && <p className="mt-8 text-sm text-gray-500">Loading the rail…</p>}
-        {channel === 'rail' && !loading && items.length === 0 && (
-          <p className="mt-8 bg-white border border-gray-200 rounded-xl p-6 text-sm text-gray-600">
-            Nothing is listed. Shops opt in from their shop settings. Sold, hidden, and items older than the shop’s window (14 days unless they change it) stay off this page.
-          </p>
+        {channel === 'rail' && loading && (
+          <ul className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-3 lg:gap-4" aria-busy="true" aria-label="Loading the rail">
+            {Array.from({ length: 6 }, (_, index) => <li key={index}><CardSkeleton /></li>)}
+          </ul>
         )}
-        {channel === 'rail' && (
-        <ul className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {channel === 'rail' && !loading && items.length === 0 && (
+          <div className="mt-6">
+            <EmptyState
+              title="Nothing is listed"
+              body="Shops opt in from their shop settings. Sold, hidden, and items older than the shop’s window (14 days unless they change it) stay off this page."
+            />
+          </div>
+        )}
+        {channel === 'rail' && !loading && (
+        <ul className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-3 lg:gap-4">
           {items.map((item) => (
             <li key={item.id}>
-              <Link to={`/browse/${item.id}`} className="block bg-white border border-gray-200 rounded-xl overflow-hidden h-full">
-                <div className="h-36 bg-gray-100 flex items-center justify-center text-gray-400 text-sm">
-                  {item.imageUrl ? (
-                    <img src={item.imageUrl} alt="" className="w-full h-full object-cover" />
-                  ) : (
-                    'No photo from the scan'
-                  )}
+              <Link to={`/browse/${item.id}`} className="block h-full overflow-hidden rounded-card bg-white shadow-card">
+                <div className="relative aspect-[3/4] bg-brand-50">
+                  <PhotoFrame src={item.imageUrl} alt="" />
+                  {item.reserved && <div className="absolute left-3 top-3"><Badge>Reserve</Badge></div>}
+                  <div className="absolute bottom-3 left-3"><PriceChip kind="rail">Rail {formatGbp(item.railPriceGbp)}</PriceChip></div>
                 </div>
-                <div className="p-4">
-                  <p className="font-semibold">{railTitle(item)}</p>
-                  <p className="text-xs text-gray-500 mt-1">
+                <div className="p-3 sm:p-4">
+                  <p className="font-semibold leading-snug">{railTitle(item)}</p>
+                  <p className="mt-1 text-xs text-stone-500">
                     {CONDITION_LABELS[item.condition as ShopCondition] ?? item.condition}
                     {item.sizeLabel ? ` · ${item.sizeLabel}` : ''}
                   </p>
-                  <p className="text-2xl font-bold mt-2">{formatGbp(item.railPriceGbp)}</p>
-                  <p className="text-xs text-gray-500">Rail price {item.reserved ? '· Reserved' : ''}</p>
-                  <p className="text-sm mt-2">{item.shopName}{item.town ? ` · ${item.town}` : ''}</p>
-                  <p className="text-xs text-gray-500 mt-1">{scannedAgo(item.createdAt)}</p>
+                  <p className="mt-2 text-sm text-stone-700">{item.shopName}{item.town ? ` · ${item.town}` : ''}</p>
+                  <p className="mt-1 text-xs text-stone-500">{scannedAgo(item.createdAt)}</p>
                 </div>
               </Link>
             </li>
