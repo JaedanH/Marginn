@@ -31,7 +31,7 @@ export default function ListOnlinePanel(props: {
 
   return (
     <form
-      className="mt-3 rounded-card border border-brand-200 bg-white p-4 shadow-card space-y-3"
+      className="mt-2 rounded-3xl border border-brand-200 bg-white p-3 shadow-card space-y-2"
       onSubmit={(event) => {
         event.preventDefault();
         setBusy(true);
@@ -61,20 +61,20 @@ export default function ListOnlinePanel(props: {
       </p>
       <label className="block text-sm font-medium">
         Title
-        <input className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2" value={title} onChange={(event) => setTitle(event.target.value)} />
+        <input className="mt-1 min-h-11 w-full rounded-full border border-gray-300 px-3 py-2" value={title} onChange={(event) => setTitle(event.target.value)} />
       </label>
       <label className="block text-sm font-medium">
         Description
-        <textarea className="mt-1 w-full border border-gray-300 rounded-md px-3 py-2" rows={3} value={description} onChange={(event) => setDescription(event.target.value)} />
+        <textarea className="mt-1 w-full rounded-3xl border border-gray-300 px-3 py-2" rows={3} value={description} onChange={(event) => setDescription(event.target.value)} />
       </label>
       <label className="block text-sm font-medium">
         Online price £
-        <input className="mt-1 w-28 border border-gray-300 rounded-md px-3 py-2" value={price} onChange={(event) => setPrice(event.target.value)} />
+        <input className="mt-1 min-h-11 w-28 rounded-full border border-gray-300 px-3 py-2" value={price} onChange={(event) => setPrice(event.target.value)} />
       </label>
       <p className="text-xs text-gray-500">
         {CATEGORY_LABELS[props.category]} · {props.condition} · {props.sizeLabel || 'size not set'} · {props.shopName}
       </p>
-      <button type="submit" disabled={busy} className="btn-primary disabled:opacity-50">
+      <button type="submit" disabled={busy} className="btn-primary min-h-11 rounded-full px-5 disabled:opacity-50">
         {busy ? 'Listing…' : 'List on Marginn and eBay'}
       </button>
       {note && <p className="text-sm text-gray-700">{note}</p>}

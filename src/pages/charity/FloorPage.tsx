@@ -522,24 +522,24 @@ export default function FloorPage() {
           </div>
 
           <h2 className="mt-6 text-sm font-semibold uppercase tracking-[0.16em] text-brand-600">Scan result</h2>
-          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="rounded-card bg-brand-600 p-5 text-white shadow-card">
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="rounded-3xl bg-brand-600 p-3 text-white shadow-card">
               <p className="text-xs uppercase tracking-widest text-white/70">Quick-sale rail · about 14 days</p>
-              <p className="text-4xl font-bold mt-1">{advice.suggestedPriceGbp == null ? '—' : formatGbp(advice.suggestedPriceGbp)}</p>
+              <p className="text-3xl font-bold mt-1">{advice.suggestedPriceGbp == null ? '—' : formatGbp(advice.suggestedPriceGbp)}</p>
               <p className="text-sm text-white/80 mt-1">
                 {advice.lowGbp != null && advice.highGbp != null
                   ? `Range ${formatGbp(advice.lowGbp)} – ${formatGbp(advice.highGbp)}`
                   : 'Confirm category and condition'}
               </p>
             </div>
-            <div className="rounded-card border border-brand-100 bg-paper p-5">
+            <div className="rounded-3xl border border-brand-100 bg-paper p-3">
               <p className="text-xs uppercase tracking-widest text-gray-500">
                 {quote.onlineOrigin === 'ebay-active' ? 'eBay active asking price' : quote.onlineOrigin === 'seed' ? 'Seed table estimate' : 'Online figure'}
               </p>
-              <p className="text-3xl font-bold mt-1">
+              <p className="text-2xl font-bold mt-1">
                 {quote.onlineValueGbp == null ? 'Not available' : formatGbp(quote.onlineValueGbp)}
               </p>
-              <p className="text-xs text-gray-500 mt-2">
+              <p className="text-xs text-gray-500 mt-1">
                 {quote.onlineOrigin === 'seed'
                   ? 'Seed data, not a sold listing. Not shown on the public rail.'
                   : 'Active listings, not sold prices. Not shown on the public rail.'}
@@ -548,10 +548,10 @@ export default function FloorPage() {
             </div>
           </div>
           {advice.sellOnline && category && condition && (
-            <div className="mt-3 rounded-card border-2 border-brand-600 bg-brand-50 p-4">
+            <div className="mt-2 rounded-3xl border-2 border-brand-600 bg-brand-50 p-3">
               <p className="font-bold text-brand-700">Send online</p>
               <p className="mt-1 text-sm text-brand-700">{advice.onlineNote}</p>
-              <p className="mt-2 text-xs text-brand-700">The shop decides. Nothing is listed until you use the form below.</p>
+              <p className="mt-1 text-xs text-brand-700">The shop decides. Nothing is listed until you use the form below.</p>
               <ListOnlinePanel
                 brand={brand}
                 category={category}
