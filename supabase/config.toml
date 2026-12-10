@@ -47,3 +47,8 @@ verify_jwt = true
 # Public ISBN / barcode catalogue. No shop data. Floor can call it before sign-in.
 [functions.lookup-media]
 verify_jwt = false
+
+# UK postage labels. Sandbox unless SHIPPING_ALLOW_PRODUCTION=true.
+# Practice floor can call it before sign-in. No shop rows are read.
+[functions.create-shipping-label]
+verify_jwt = false
