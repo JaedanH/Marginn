@@ -23,6 +23,11 @@ export const SEED_ONLINE_GOOD_GBP: Record<ShopCategory, { value: number; highstr
   trainers: { value: 20, highstreet: 40, premium: 90 },
   shoes: { value: 16, highstreet: 35, premium: 80 },
   bag: { value: 12, highstreet: 25, premium: 70 },
+  book: { value: 8, highstreet: 14, premium: 28 },
+  vinyl: { value: 22, highstreet: 30, premium: 45 },
+  cd: { value: 5, highstreet: 8, premium: 12 },
+  dvd: { value: 6, highstreet: 9, premium: 14 },
+  game: { value: 14, highstreet: 22, premium: 36 },
   other: { value: 10, highstreet: 18, premium: 40 },
 };
 
@@ -91,13 +96,16 @@ export function quotePrice(input: {
   const recommended = Math.max(rail, Math.round(online * Math.min(0.9, ratio + 0.15)));
   const premium = Math.max(recommended, Math.round(online * Math.min(0.95, ratio + 0.3)));
   const premiumSignal = brandConfirmed && isPremiumBrand(pricedBrand);
+  const vinylSignal = input.category === 'vinyl';
   const aboveThreshold = online >= threshold;
-  const sendOnline = aboveThreshold || premiumSignal;
-  const flagReason = premiumSignal && !aboveThreshold
-    ? 'Flagged because the brand is on the premium list and was confirmed from the label.'
-    : aboveThreshold
-      ? `Flagged because the estimate is at least £${threshold}.`
-      : '';
+  const sendOnline = aboveThreshold || premiumSignal || vinylSignal;
+  const flagReason = vinylSignal && !aboveThreshold && !premiumSignal
+    ? 'Flagged because vinyl is treated as a high-value format.'
+    : premiumSignal && !aboveThreshold
+      ? 'Flagged because the brand is on the premium list and was confirmed from the label.'
+      : aboveThreshold
+        ? `Flagged because the estimate is at least £${threshold}.`
+        : '';
   const brandLine = brandConfirmed
     ? 'The brand was read as its own word on the label, so the brand tier is used.'
     : 'Generic category price. The brand was not confirmed, so the unbranded seed for this category is used.';

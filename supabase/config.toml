@@ -43,3 +43,7 @@ verify_jwt = false
 
 [functions.stripe-connect-scaffold]
 verify_jwt = true
+
+# Public ISBN / barcode catalogue. No shop data. Floor can call it before sign-in.
+[functions.lookup-media]
+verify_jwt = false

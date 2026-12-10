@@ -9,7 +9,7 @@ import {
   type ShopCondition,
 } from './pricingGuide';
 
-export type IdentificationSource = 'analyse-item' | 'staff' | 'unavailable';
+export type IdentificationSource = 'analyse-item' | 'staff' | 'unavailable' | 'barcode';
 
 /**
  * Result of the identification interface.
