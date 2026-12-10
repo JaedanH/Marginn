@@ -225,38 +225,69 @@ export interface NewPricedItem {
   donorReference: string;
   sizeLabel: string;
   imageUrl: string | null;
+  /** Present for barcode scans. Omitted on retry when the column is not migrated. */
+  barcode?: string;
+  mediaFormat?: string;
 }
 
 export async function savePricedItem(item: NewPricedItem): Promise<string> {
-  const { data, error } = await supabase
+  const extended = usesBarcodeExtension(item);
+  let { data, error } = await supabase
     .from('charity_priced_items')
-    .insert({
-      organisation_id: item.organisationId,
-      shop_id: item.shopId,
-      session_id: item.sessionId,
-      priced_by: item.userId,
-      category: item.category,
-      brand: item.brand,
-      style: item.style,
-      condition: item.condition,
-      suggested_price_gbp: item.suggestedPriceGbp,
-      price_low_gbp: item.lowGbp,
-      price_high_gbp: item.highGbp,
-      price_source: item.priceSource,
-      sell_online: item.sellOnline,
-      online_reason: item.onlineReason,
-      online_value_gbp: item.onlineValueGbp,
-      online_value_source: item.onlineValueSource,
-      identification_source: item.identificationSource,
-      gift_aid: item.giftAid,
-      donor_reference: item.donorReference.trim() || null,
-      size_label: item.sizeLabel.trim(),
-      image_url: item.imageUrl,
-    })
+    .insert(pricedItemRow(item, false))
     .select('id')
     .single();
-  if (error) throw error;
+  if (error && extended) {
+    const retry = await supabase
+      .from('charity_priced_items')
+      .insert(pricedItemRow(item, true))
+      .select('id')
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
+  if (error || !data) throw error ?? new Error('The priced item was not saved.');
   return String(data.id);
+}
+
+function usesBarcodeExtension(item: NewPricedItem): boolean {
+  return item.identificationSource === 'barcode'
+    || item.onlineValueSource === 'estimate'
+    || item.onlineReason === 'format_signal'
+    || Boolean(item.barcode)
+    || Boolean(item.mediaFormat);
+}
+
+function pricedItemRow(item: NewPricedItem, legacy: boolean): Record<string, unknown> {
+  const estimate = item.onlineValueSource === 'estimate';
+  const row: Record<string, unknown> = {
+    organisation_id: item.organisationId,
+    shop_id: item.shopId,
+    session_id: item.sessionId,
+    priced_by: item.userId,
+    category: item.category,
+    brand: item.brand,
+    style: item.style,
+    condition: item.condition,
+    suggested_price_gbp: item.suggestedPriceGbp,
+    price_low_gbp: item.lowGbp,
+    price_high_gbp: item.highGbp,
+    price_source: item.priceSource,
+    sell_online: item.sellOnline,
+    online_reason: legacy && item.onlineReason === 'format_signal' ? 'brand_check' : item.onlineReason,
+    online_value_gbp: legacy && estimate ? null : item.onlineValueGbp,
+    online_value_source: legacy && estimate ? 'unavailable' : item.onlineValueSource,
+    identification_source: legacy && item.identificationSource === 'barcode' ? 'staff' : item.identificationSource,
+    gift_aid: item.giftAid,
+    donor_reference: item.donorReference.trim() || null,
+    size_label: item.sizeLabel.trim(),
+    image_url: item.imageUrl,
+  };
+  if (!legacy) {
+    if (item.barcode) row.barcode = item.barcode;
+    if (item.mediaFormat) row.media_format = item.mediaFormat;
+  }
+  return row;
 }
 
 export async function loadShopHistory(shopId: string): Promise<CharityPricedItemRow[]> {
