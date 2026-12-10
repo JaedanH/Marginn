@@ -1,4 +1,5 @@
-import { CATEGORY_LABELS, type ShopCategory, type ShopCondition } from './pricingGuide';
+import type { PostageLabelRecord } from './postage';
+import { CATEGORY_LABELS, CONDITION_LABELS, formatGbp, type ShopCategory, type ShopCondition } from './pricingGuide';
 import { loadPractice, updatePractice, type PracticeMarketplaceListing } from './practiceStore';
 
 export const DEFAULT_COMMISSION_RATE = 0.06;
@@ -18,22 +19,49 @@ export function draftListing(input: {
   shopName: string;
   town: string;
   askingGbp: number | null;
+  creatorRole?: 'brand' | 'author';
+  formatLabel?: string;
+  priceNote?: string;
 }): { title: string; description: string; priceGbp: number } {
-  const category = input.category ? CATEGORY_LABELS[input.category] : 'Clothing';
+  const category = input.category ? CATEGORY_LABELS[input.category] : 'Item';
+  const condition = input.condition ? CONDITION_LABELS[input.condition] : '';
   const brand = input.brand.trim();
-  const title = [brand, category, input.style.trim()].filter(Boolean).join(' ').slice(0, 80);
-  const bits = [
-    brand ? `${brand} ${category.toLowerCase()}.` : `${category}.`,
-    input.condition ? `Condition: ${input.condition}.` : '',
-    input.sizeLabel ? `Size ${input.sizeLabel}.` : '',
-    input.town ? `From ${input.shopName} in ${input.town}.` : `From ${input.shopName}.`,
-    'In-store collection or posted. The shop can edit this draft before it is listed.',
-  ];
+  const style = input.style.trim();
+  const shop = input.shopName.trim() || 'the charity shop';
+  const place = input.town.trim() ? `${shop} in ${input.town.trim()}` : shop;
+  const role = input.creatorRole ?? 'brand';
+  const titleParts = role === 'author'
+    ? [style || category, brand ? `by ${brand}` : '', input.formatLabel ?? '', condition, 'charity shop']
+    : [brand, category, style, input.sizeLabel.trim() ? `size ${input.sizeLabel.trim()}` : '', condition, 'charity shop'];
+  let title = titleParts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  if (title.length > 80) {
+    title = titleParts.filter((part) => part && part !== 'charity shop').join(' ').replace(/\s+/g, ' ').trim();
+  }
+  title = (title || category).slice(0, 80).trim();
+  const facts = [
+    role === 'author' ? `Author: ${brand || 'Unknown'}` : `Brand: ${brand || 'Unbranded'}`,
+    role === 'author' && style ? `Title: ${style}` : '',
+    `Category: ${category}`,
+    input.formatLabel ? `Format: ${input.formatLabel}` : '',
+    condition ? `Condition: ${condition}` : '',
+    input.sizeLabel.trim() ? `Size: ${input.sizeLabel.trim()}` : '',
+  ].filter(Boolean);
+  const description = [
+    facts.join('\n'),
+    `From ${place}, a UK charity shop. The sale supports the charity.`,
+    input.priceNote?.trim() || 'Suggested price is the shop’s figure for this draft.',
+  ].join('\n\n');
   return {
-    title: title || category,
-    description: bits.filter(Boolean).join(' '),
+    title,
+    description,
     priceGbp: input.askingGbp != null && input.askingGbp > 0 ? input.askingGbp : 0,
   };
+}
+
+/** Title, description, and suggested price for a volunteer to paste into Vinted or Depop. */
+export function listingClipboard(input: { title: string; description: string; priceGbp: number }): string {
+  const price = Number.isFinite(input.priceGbp) ? formatGbp(input.priceGbp) : '£0';
+  return [input.title.trim(), '', input.description.trim(), '', `Suggested price: ${price}`].join('\n');
 }
 
 export function attachEbayResult(id: string, published: boolean, listingId: string): void {
@@ -76,6 +104,8 @@ export function listPracticeItem(input: {
     ebayListingId: '',
     postageGbp: shop?.postageGbp ?? DEFAULT_POSTAGE_GBP,
     createdAt: new Date().toISOString(),
+    labelStatus: 'none',
+    postageLabel: null,
   };
   updatePractice((next) => {
     next.listings.unshift(listing);
@@ -127,6 +157,33 @@ export function markPracticePosted(id: string, tracking: string): void {
     if (!row) return;
     row.trackingNumber = tracking.trim();
     row.fulfilment = 'post';
+    if (row.labelStatus !== 'ready_to_dispatch') row.labelStatus = row.trackingNumber ? 'dispatched' : row.labelStatus;
+  });
+}
+
+export function attachPostageLabel(base: PracticeMarketplaceListing, label: PostageLabelRecord): void {
+  updatePractice((state) => {
+    const existing = state.listings.find((item) => item.id === base.id);
+    const next: PracticeMarketplaceListing = {
+      ...(existing ?? base),
+      status: 'sold',
+      fulfilment: 'post',
+      trackingNumber: label.trackingNumber,
+      labelStatus: 'ready_to_dispatch',
+      postageLabel: label,
+    };
+    if (existing) Object.assign(existing, next);
+    else state.listings.unshift(next);
+  });
+}
+
+export function markPracticeDispatched(id: string): void {
+  updatePractice((state) => {
+    const row = state.listings.find((item) => item.id === id);
+    if (!row) return;
+    row.status = 'sold';
+    row.fulfilment = 'post';
+    row.labelStatus = 'dispatched';
   });
 }
 

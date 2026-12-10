@@ -2,6 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import BarcodeCamera from './BarcodeCamera';
 import ListOnlinePanel from './ListOnlinePanel';
+import StudioPhoto from './StudioPhoto';
+import { useStudioPhoto } from './useStudioPhoto';
 import type { PriceTicket } from './PriceTickets';
 import { SAMPLE_BARCODES, barcodeKindLabel, normaliseBarcode } from '../../charity/scan/barcode';
 import { lookupMedia, type MediaRecord } from '../../charity/scan/mediaLookup';
@@ -33,6 +35,7 @@ export default function BarcodeScanPanel(props: {
   railRatio: number;
   thresholdGbp: number;
   saving: boolean;
+  autoList: boolean;
   onSave: (draft: MediaRailDraft) => Promise<boolean>;
   onPrint: (ticket: PriceTicket) => void;
 }) {
@@ -46,6 +49,7 @@ export default function BarcodeScanPanel(props: {
   const [donorReference, setDonorReference] = useState('');
   const lock = useRef(false);
   const lastCamera = useRef('');
+  const photo = useStudioPhoto(hit?.record.coverUrl ?? null);
 
   const quote = useMemo(() => {
     if (!hit) return null;
@@ -206,6 +210,21 @@ export default function BarcodeScanPanel(props: {
               </p>
             </div>
           </div>
+          {hit.record.coverUrl && (
+            <div className="mt-3">
+              <StudioPhoto
+                originalUrl={hit.record.coverUrl}
+                cleanedUrl={photo.cleanedUrl}
+                view={photo.view}
+                busy={photo.busy}
+                note={photo.note}
+                error={photo.error}
+                backdrop={photo.backdrop}
+                onClean={(backdrop) => { void photo.clean(backdrop); }}
+                onView={photo.setView}
+              />
+            </div>
+          )}
 
           <label className="mt-4 block text-sm font-medium">
             Condition
@@ -253,7 +272,11 @@ export default function BarcodeScanPanel(props: {
           {quote.sendOnline && (
             <div className="mt-3 rounded-3xl border-2 border-brand-600 bg-brand-50 p-3">
               <p className="font-bold text-brand-700">High value · send online</p>
-              <p className="mt-1 text-sm text-brand-700">The shop decides. Nothing is listed until you use the form below.</p>
+              <p className="mt-1 text-sm text-brand-700">
+                {props.autoList
+                  ? 'Auto-list built a draft below. Nothing is published until you tap publish.'
+                  : 'The shop decides. Nothing is listed until you use the form below.'}
+              </p>
               <ListOnlinePanel
                 brand={hit.record.creator}
                 category={hit.record.category}
@@ -263,6 +286,23 @@ export default function BarcodeScanPanel(props: {
                 shopName={props.shopName}
                 town={props.town}
                 askingGbp={quote.onlineValueGbp}
+                autoList={props.autoList}
+                creatorRole={hit.record.format === 'book' ? 'author' : 'brand'}
+                formatLabel={hit.record.formatLabel}
+                priceNote={quote.estimate
+                  ? 'Suggested price is an estimate, not a sold price.'
+                  : 'Suggested price uses eBay active asking prices, not sold prices.'}
+                studio={hit.record.coverUrl ? {
+                  originalUrl: hit.record.coverUrl,
+                  cleanedUrl: photo.cleanedUrl,
+                  view: photo.view,
+                  busy: photo.busy,
+                  note: photo.note,
+                  error: photo.error,
+                  backdrop: photo.backdrop,
+                  onClean: (backdrop) => { void photo.clean(backdrop); },
+                  onView: photo.setView,
+                } : null}
               />
             </div>
           )}

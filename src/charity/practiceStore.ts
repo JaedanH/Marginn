@@ -4,9 +4,10 @@
  * Kept in sessionStorage on this browser only. Never presented as shop records.
  */
 
-import type { ShopCategory, ShopCondition } from './pricingGuide';
-import type { OnlineReason, OnlineValueSource, PriceSource } from './priceAdvice';
 import type { IdentificationSource } from './identifyItem';
+import type { PostageLabelRecord } from './postage';
+import type { OnlineReason, OnlineValueSource, PriceSource } from './priceAdvice';
+import type { ShopCategory, ShopCondition } from './pricingGuide';
 
 const KEY = 'marginn.charity.practice.v1';
 
@@ -85,6 +86,9 @@ export interface PracticeMarketplaceListing {
   ebayListingId: string;
   postageGbp: number;
   createdAt: string;
+  /** none until a label exists, then ready to dispatch, then dispatched. */
+  labelStatus: 'none' | 'ready_to_dispatch' | 'dispatched';
+  postageLabel: PostageLabelRecord | null;
 }
 
 export interface PracticeReservation {
@@ -174,7 +178,11 @@ export function loadPractice(): PracticeState {
       ...item,
     }));
     parsed.reservations = parsed.reservations ?? [];
-    parsed.listings = parsed.listings ?? [];
+    parsed.listings = (parsed.listings ?? []).map((row) => ({
+      ...row,
+      labelStatus: row.labelStatus ?? 'none',
+      postageLabel: row.postageLabel ?? null,
+    }));
     return parsed;
   } catch {
     return emptyState();
