@@ -57,6 +57,8 @@ export default function BarcodeScanPanel(props: {
       record: hit.record,
       condition,
       ebayActiveMedianGbp: hit.ebay.medianGbp,
+      ebayLowGbp: hit.ebay.lowGbp,
+      ebayHighGbp: hit.ebay.highGbp,
       ebayCount: hit.ebay.count,
       railRatio: props.railRatio,
       sendOnlineThresholdGbp: props.thresholdGbp,
@@ -126,7 +128,7 @@ export default function BarcodeScanPanel(props: {
       )}
       {loading && (
         <p className="mt-3 rounded-3xl bg-brand-50 px-4 py-6 text-sm text-brand-700" role="status">
-          Checking Open Library, Google Books and MusicBrainz…
+          Checking the public catalogues…
         </p>
       )}
 
@@ -249,6 +251,11 @@ export default function BarcodeScanPanel(props: {
                 {quote.estimate ? 'Estimated online resale' : 'eBay active asking price'}
               </p>
               <p className="mt-1 text-2xl font-bold">{formatGbp(quote.onlineValueGbp)}</p>
+              {quote.askingLowGbp != null && quote.askingHighGbp != null && (
+                <p className="mt-1 text-xs text-stone-500">
+                  Median of {hit.ebay.count}, range {formatGbp(quote.askingLowGbp)}–{formatGbp(quote.askingHighGbp)}. Not sold prices.
+                </p>
+              )}
               {quote.estimate && (
                 <p className="mt-1 text-xs font-bold uppercase tracking-wide text-amber-800">Estimate · not a sold price</p>
               )}
