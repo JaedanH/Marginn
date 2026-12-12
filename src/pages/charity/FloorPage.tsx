@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Camera, ScanBarcode } from 'lucide-react';
 import CharityShell from './CharityShell';
+import BarcodeScanPanel from './BarcodeScanPanel';
 import PriceTickets, { type PriceTicket } from './PriceTickets';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -15,6 +17,9 @@ import { LOW_CONFIDENCE } from '../../charity/scan/types';
 import type { ScanPhoto } from '../../charity/scan/types';
 import GuidedCapture from './GuidedCapture';
 import ListOnlinePanel from './ListOnlinePanel';
+import StudioPhoto from './StudioPhoto';
+import { useStudioPhoto } from './useStudioPhoto';
+import { readShopDesk, writeShopDesk } from '../../charity/shopSettings';
 import type { IdentificationSource } from '../../charity/identifyItem';
 import {
   CATEGORY_LABELS,
@@ -28,6 +33,8 @@ import {
   type ShopCondition,
 } from '../../charity/pricingGuide';
 import { endSession, errorText, savePricedItem, startSession } from '../../charity/api';
+import type { OnlineReason, OnlineValueSource } from '../../charity/priceAdvice';
+import type { MediaRailDraft } from '../../charity/scan/mediaPricing';
 import { downloadCsv, pricedItemsToCsv } from '../../charity/csv';
 import { loadPractice, updatePractice, type PracticeItem } from '../../charity/practiceStore';
 
@@ -79,7 +86,18 @@ export default function FloorPage() {
   const [practiceShopName, setPracticeShopName] = useState('Practice shop');
   const [printJob, setPrintJob] = useState<PriceTicket[] | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
+  const [inputMode, setInputMode] = useState<'photo' | 'barcode'>('photo');
+  const [autoList, setAutoList] = useState(false);
   const libraryRef = useRef<HTMLInputElement>(null);
+  const previewRef = useRef<string | null>(null);
+  const photo = useStudioPhoto(preview);
+
+  useEffect(() => {
+    const id = workspace.mode === 'remote' && workspace.activeShop?.id
+      ? workspace.activeShop.id
+      : (loadPractice().activeShopId || 'practice-shop');
+    setAutoList(readShopDesk(id).autoListHighValue);
+  }, [workspace.mode, workspace.activeShop?.id]);
 
   useEffect(() => {
     if (workspace.mode === 'practice' || workspace.mode === 'offline') {
@@ -173,26 +191,6 @@ export default function FloorPage() {
     };
   };
 
-  const onFile = (next: File | null) => {
-    if (!next) return;
-    if (!next.type.startsWith('image/')) {
-      showToast('Choose a photo', 'error');
-      return;
-    }
-    if (next.size > 10 * 1024 * 1024) {
-      showToast('Photo must be under 10MB', 'error');
-      return;
-    }
-    setFile(next);
-    setPhotoWasRead(false);
-    setLiveValue(null);
-    setImageUrl(null);
-    setIdNote('Photo ready. Confirm the category and condition. Change anything that looks wrong.');
-    const reader = new FileReader();
-    reader.onload = () => setPreview(typeof reader.result === 'string' ? reader.result : null);
-    reader.readAsDataURL(next);
-  };
-
   const identify = async (shots: ScanPhoto[], clip = false) => {
     setIdentifying(true);
     setIdNote('Reading the label with Tesseract, then classifying the front photo with CLIP if it loads.');
@@ -220,11 +218,11 @@ export default function FloorPage() {
       setEbayCount(ebay.count);
       setIdNote(`${result.note} ${ebay.note}`.trim());
       const front = shots.find((shot) => shot.role === 'front');
-      if (front) {
-        const reader = new FileReader();
-        reader.onload = () => setPreview(typeof reader.result === 'string' ? reader.result : null);
-        reader.readAsDataURL(front.file);
-        setFile(front.file);
+      if (front && !previewRef.current) {
+        const url = URL.createObjectURL(front.file);
+        previewRef.current = url;
+        setPreview(url);
+        if (front.file instanceof File) setFile(front.file);
       }
     } catch (err) {
       setIdNote(err instanceof Error ? err.message : 'The open-model read failed. Choose the category yourself. No price was invented from a failed read.');
@@ -235,6 +233,8 @@ export default function FloorPage() {
 
   const resetItem = () => {
     setFile(null);
+    if (previewRef.current?.startsWith('blob:')) URL.revokeObjectURL(previewRef.current);
+    previewRef.current = null;
     setPreview(null);
     setCategory('');
     setCondition('');
@@ -257,37 +257,71 @@ export default function FloorPage() {
     if (libraryRef.current) libraryRef.current.value = '';
   };
 
-  const readChosenPhoto = (file: File | null) => {
-    if (!file || !file.type.startsWith('image/')) return;
-    if (file.size > 10 * 1024 * 1024) {
+  const readChosenPhoto = (next: File | null) => {
+    if (!next || !next.type.startsWith('image/')) {
+      if (next) showToast('Choose a photo', 'error');
+      return;
+    }
+    if (next.size > 10 * 1024 * 1024) {
       showToast('Photo must be under 10MB', 'error');
       return;
     }
-    void identify([{ role: 'front', file }], false);
+    setFile(next);
+    setPhotoWasRead(false);
+    setLiveValue(null);
+    setImageUrl(null);
+    setIdNote('Photo ready. You can clean the background while the label is read.');
+    if (previewRef.current?.startsWith('blob:')) URL.revokeObjectURL(previewRef.current);
+    const url = URL.createObjectURL(next);
+    previewRef.current = url;
+    setPreview(url);
+    void identify([{ role: 'front', file: next }], false);
   };
 
-  const addToBag = async () => {
-    if (!category || !condition || advice.priceSource !== 'shop_band') {
+  const saveDraft = async (draft: {
+    category: ShopCategory;
+    brand: string;
+    style: string;
+    condition: ShopCondition;
+    sizeLabel: string;
+    suggestedPriceGbp: number | null;
+    lowGbp: number | null;
+    highGbp: number | null;
+    sendOnline: boolean;
+    giftAid: boolean;
+    donorReference: string;
+    donorOptIn: boolean;
+    onlineValueGbp: number | null;
+    onlineOrigin: BagItem['onlineOrigin'];
+    onlineReason: OnlineReason | null;
+    onlineValueSource: OnlineValueSource;
+    identificationSource: IdentificationSource;
+    imageUrl: string | null;
+    priceSource: 'shop_band' | 'unavailable';
+    barcode?: string;
+    mediaFormat?: string;
+  }): Promise<boolean> => {
+    if (!draft.category || !draft.condition || draft.priceSource !== 'shop_band') {
       showToast('Confirm a category and condition first', 'error');
-      return;
+      return false;
     }
     setSaving(true);
     const local: BagItem = {
       id: crypto.randomUUID(),
-      category,
-      brand: brand.trim(),
-      style: style.trim(),
-      condition,
-      price: advice.suggestedPriceGbp,
-      low: advice.lowGbp,
-      high: advice.highGbp,
-      sendOnline: advice.sellOnline,
-      giftAid,
-      donorReference: donorReference.trim(),
-      onlineValueGbp: advice.onlineValueGbp,
-      onlineOrigin: quote.onlineOrigin,
-      priceSource: advice.priceSource,
-      identificationSource: source,
+      category: draft.category,
+      brand: draft.brand.trim(),
+      style: draft.style.trim(),
+      condition: draft.condition,
+      price: draft.suggestedPriceGbp,
+      low: draft.lowGbp,
+      high: draft.highGbp,
+      sendOnline: draft.sendOnline,
+      giftAid: draft.giftAid,
+      donorReference: draft.donorReference.trim(),
+      onlineValueGbp: draft.onlineValueGbp,
+      onlineOrigin: draft.onlineOrigin,
+      priceSource: draft.priceSource,
+      identificationSource: draft.identificationSource,
       createdAt: new Date().toISOString(),
     };
 
@@ -308,23 +342,25 @@ export default function FloorPage() {
           shopId: workspace.activeShop.id,
           sessionId,
           userId: user.id,
-          category,
+          category: draft.category,
           brand: local.brand,
           style: local.style,
-          condition,
-          suggestedPriceGbp: advice.suggestedPriceGbp,
-          lowGbp: advice.lowGbp,
-          highGbp: advice.highGbp,
-          priceSource: advice.priceSource,
-          sellOnline: advice.sellOnline,
-          onlineReason: advice.onlineReason,
-          onlineValueGbp: advice.onlineValueGbp,
-          onlineValueSource: advice.onlineValueSource,
-          identificationSource: source,
-          giftAid,
-          donorReference,
-          sizeLabel: sizeLabel.trim(),
-          imageUrl,
+          condition: draft.condition,
+          suggestedPriceGbp: draft.suggestedPriceGbp,
+          lowGbp: draft.lowGbp,
+          highGbp: draft.highGbp,
+          priceSource: draft.priceSource,
+          sellOnline: draft.sendOnline,
+          onlineReason: draft.onlineReason,
+          onlineValueGbp: draft.onlineValueGbp,
+          onlineValueSource: draft.onlineValueSource,
+          identificationSource: draft.identificationSource,
+          giftAid: draft.giftAid,
+          donorReference: draft.donorReference,
+          sizeLabel: draft.sizeLabel.trim(),
+          imageUrl: draft.imageUrl,
+          barcode: draft.barcode,
+          mediaFormat: draft.mediaFormat,
         });
         setBag((current) => [local, ...current]);
       } else {
@@ -333,23 +369,23 @@ export default function FloorPage() {
           state.items.unshift({
             id: local.id,
             shopId: state.activeShopId,
-            category,
+            category: draft.category,
             brand: local.brand,
             style: local.style,
-            condition,
-            suggestedPriceGbp: advice.suggestedPriceGbp,
-            lowGbp: advice.lowGbp,
-            highGbp: advice.highGbp,
-            priceSource: advice.priceSource,
-            sellOnline: advice.sellOnline,
-            onlineReason: advice.onlineReason,
-            onlineValueGbp: advice.onlineValueGbp,
-            onlineValueSource: advice.onlineValueSource,
-            identificationSource: source,
-            giftAid,
-            donorReference: donorReference.trim(),
-            donorOptIn,
-            sizeLabel: sizeLabel.trim(),
+            condition: draft.condition,
+            suggestedPriceGbp: draft.suggestedPriceGbp,
+            lowGbp: draft.lowGbp,
+            highGbp: draft.highGbp,
+            priceSource: draft.priceSource,
+            sellOnline: draft.sendOnline,
+            onlineReason: draft.onlineReason,
+            onlineValueGbp: draft.onlineValueGbp,
+            onlineValueSource: draft.onlineValueSource,
+            identificationSource: draft.identificationSource,
+            giftAid: draft.giftAid,
+            donorReference: draft.donorReference.trim(),
+            donorOptIn: draft.donorOptIn,
+            sizeLabel: draft.sizeLabel.trim(),
             hiddenFromPublic: false,
             soldAt: null,
             createdAt: local.createdAt,
@@ -357,13 +393,45 @@ export default function FloorPage() {
         });
         setBag(stored.items.filter((item) => item.shopId === stored.activeShopId).map(toBagItem));
       }
-      resetItem();
+      return true;
     } catch (err) {
       showToast(errorText(err), 'error');
+      return false;
     } finally {
       setSaving(false);
     }
   };
+
+  const addToBag = async () => {
+    if (!category || !condition || advice.priceSource !== 'shop_band') {
+      showToast('Confirm a category and condition first', 'error');
+      return;
+    }
+    const ok = await saveDraft({
+      category,
+      brand: brand.trim(),
+      style: style.trim(),
+      condition,
+      sizeLabel: sizeLabel.trim(),
+      suggestedPriceGbp: advice.suggestedPriceGbp,
+      lowGbp: advice.lowGbp,
+      highGbp: advice.highGbp,
+      sendOnline: advice.sellOnline,
+      giftAid,
+      donorReference: donorReference.trim(),
+      donorOptIn,
+      onlineValueGbp: advice.onlineValueGbp,
+      onlineOrigin: quote.onlineOrigin,
+      onlineReason: advice.onlineReason,
+      onlineValueSource: advice.onlineValueSource,
+      identificationSource: source,
+      imageUrl,
+      priceSource: advice.priceSource,
+    });
+    if (ok) resetItem();
+  };
+
+  const saveMedia = async (draft: MediaRailDraft): Promise<boolean> => saveDraft(draft);
 
   const newBag = async () => {
     if (workspace.mode === 'remote' && remoteSessionId) {
@@ -422,7 +490,28 @@ export default function FloorPage() {
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-600">Pricing floor</p>
           <h1 className="mt-1 text-3xl font-bold tracking-tight">{shopName}</h1>
-          <p className="mt-1 text-sm text-stone-600">Photo, confirm, print, next item. One shift is enough to learn it.</p>
+          <p className="mt-1 text-sm text-stone-600">Photo for clothes. Barcode for books, vinyl, CDs, DVDs and games.</p>
+          <label className="mt-4 flex items-start gap-3 rounded-card border border-brand-200 bg-white p-3 shadow-card">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={autoList}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setAutoList(next);
+                const id = workspace.mode === 'remote' && workspace.activeShop?.id
+                  ? workspace.activeShop.id
+                  : (loadPractice().activeShopId || 'practice-shop');
+                writeShopDesk(id, { autoListHighValue: next });
+              }}
+            />
+            <span>
+              <span className="font-semibold">Auto-list high-value items</span>
+              <span className="mt-1 block text-sm font-normal text-stone-600">
+                When a clothes or media scan is above the shop threshold, Marginn fills a listing draft with the title, description, suggested price, and the cleaned photo if you cleaned one. You still tap once to publish.
+              </span>
+            </span>
+          </label>
         </div>
         {workspace.mode === 'setup' && (
           <Link to="/shop/setup" className="btn-primary">
@@ -452,7 +541,7 @@ export default function FloorPage() {
       </div>
 
       <ol className="mb-5 flex flex-wrap gap-2 text-xs font-semibold uppercase tracking-wide text-brand-700">
-        <li className="rounded-full bg-white px-3 py-2 shadow-sm">1 Photo</li>
+        <li className="rounded-full bg-white px-3 py-2 shadow-sm">{inputMode === 'barcode' ? '1 Barcode' : '1 Photo'}</li>
         <li className="rounded-full bg-white px-3 py-2 shadow-sm">2 Confirm</li>
         <li className="rounded-full bg-white px-3 py-2 shadow-sm">3 Print</li>
         <li className="rounded-full bg-white px-3 py-2 shadow-sm">4 Next item</li>
@@ -460,9 +549,13 @@ export default function FloorPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_320px] gap-6">
         <section className="rounded-card bg-white p-4 shadow-card sm:p-6">
-          <div>
-            <label className="btn-primary min-h-11 w-full cursor-pointer rounded-full text-base">
-              {identifying ? 'Reading labels…' : 'Take a photo'}
+          <div className="grid grid-cols-2 gap-2">
+            <label
+              className={`${inputMode === 'photo' ? 'btn-primary' : 'btn-secondary'} min-h-11 w-full cursor-pointer rounded-full px-3 text-sm`}
+              onClick={() => setInputMode('photo')}
+            >
+              <Camera className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
+              {identifying ? 'Reading…' : 'Take a photo'}
               <input
                 ref={fileRef}
                 type="file"
@@ -470,11 +563,42 @@ export default function FloorPage() {
                 capture="environment"
                 className="sr-only"
                 onChange={(event) => {
+                  setInputMode('photo');
                   readChosenPhoto(event.target.files?.[0] ?? null);
                   event.target.value = '';
                 }}
               />
             </label>
+            <button
+              type="button"
+              className={`${inputMode === 'barcode' ? 'btn-primary' : 'btn-secondary'} min-h-11 w-full rounded-full px-3 text-sm`}
+              aria-pressed={inputMode === 'barcode'}
+              onClick={() => setInputMode('barcode')}
+            >
+              <ScanBarcode className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
+              Scan barcode
+            </button>
+          </div>
+          <p className="mt-2 text-xs text-stone-500">
+            {inputMode === 'photo'
+              ? 'Clothes stay on a photo. Switch across for books, vinyl, CDs, DVDs and games.'
+              : 'Barcode mode for books, vinyl, CDs, DVDs and games. Take a photo to go back to clothes.'}
+          </p>
+          {inputMode === 'barcode' ? (
+            <BarcodeScanPanel
+              shopName={shopName}
+              town={workspace.mode === 'remote'
+                ? (workspace.activeShop?.town ?? '')
+                : (loadPractice().shops.find((shop) => shop.id === loadPractice().activeShopId)?.town ?? '')}
+              railRatio={workspace.activeShop?.rail_ratio ?? railRatio}
+              thresholdGbp={workspace.activeShop?.send_online_threshold_gbp ?? sendThreshold}
+              saving={saving}
+              autoList={autoList}
+              onSave={saveMedia}
+              onPrint={(ticket) => setPrintJob([ticket])}
+            />
+          ) : (
+          <div>
             <button
               type="button"
               className="mt-2 min-h-11 w-full text-sm font-semibold text-brand-700 underline"
@@ -504,12 +628,8 @@ export default function FloorPage() {
                 placeholder="If you know it"
               />
             </label>
-            {preview && (
-              <img src={preview} alt="Front of the donation" className="mt-3 max-h-40 rounded-3xl object-contain" />
-            )}
-            <p className="mt-2 text-xs text-gray-500">{photoWasRead ? 'Open-model read — confirm highlighted fields' : 'Not read yet'}</p>
+            <p className="mt-2 text-xs text-gray-500">{photoWasRead ? 'Open-model read — confirm highlighted fields' : preview ? 'Photo attached' : 'Not read yet'}</p>
             <p className="mt-2 text-sm text-gray-600">{idNote}</p>
-          </div>
           <button
             type="button"
             className="btn-secondary mt-4 min-h-11 w-full rounded-full"
@@ -595,6 +715,21 @@ export default function FloorPage() {
           )}
 
           <h2 className="mt-6 text-sm font-semibold uppercase tracking-[0.16em] text-brand-600">Scan result</h2>
+          {preview && (
+            <div className="mt-2">
+              <StudioPhoto
+                originalUrl={preview}
+                cleanedUrl={photo.cleanedUrl}
+                view={photo.view}
+                busy={photo.busy}
+                note={photo.note}
+                error={photo.error}
+                backdrop={photo.backdrop}
+                onClean={(backdrop) => { void photo.clean(backdrop); }}
+                onView={photo.setView}
+              />
+            </div>
+          )}
           <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div className="rounded-3xl bg-brand-600 p-3 text-white shadow-card">
               <p className="text-xs uppercase tracking-widest text-white/70">Quick-sale rail · about 14 days</p>
@@ -624,7 +759,11 @@ export default function FloorPage() {
             <div className="mt-2 rounded-3xl border-2 border-brand-600 bg-brand-50 p-3">
               <p className="font-bold text-brand-700">Send online</p>
               <p className="mt-1 text-sm text-brand-700">{advice.onlineNote}</p>
-              <p className="mt-1 text-xs text-brand-700">The shop decides. Nothing is listed until you use the form below.</p>
+              <p className="mt-1 text-xs text-brand-700">
+                {autoList
+                  ? 'Auto-list built a draft below. Nothing is published until you tap publish.'
+                  : 'The shop decides. Nothing is listed until you use the form below.'}
+              </p>
               <ListOnlinePanel
                 brand={brand}
                 category={category}
@@ -636,6 +775,23 @@ export default function FloorPage() {
                   ? (workspace.activeShop?.town ?? '')
                   : (loadPractice().shops.find((shop) => shop.id === loadPractice().activeShopId)?.town ?? '')}
                 askingGbp={quote.onlineValueGbp ?? advice.suggestedPriceGbp ?? 0}
+                autoList={autoList}
+                priceNote={quote.onlineOrigin === 'seed'
+                  ? 'Suggested price is a seed-table estimate, not a sold price.'
+                  : quote.onlineOrigin === 'ebay-active'
+                    ? 'Suggested price uses eBay active asking prices, not sold prices.'
+                    : 'Suggested price is the shop’s figure for this draft.'}
+                studio={preview ? {
+                  originalUrl: preview,
+                  cleanedUrl: photo.cleanedUrl,
+                  view: photo.view,
+                  busy: photo.busy,
+                  note: photo.note,
+                  error: photo.error,
+                  backdrop: photo.backdrop,
+                  onClean: (backdrop) => { void photo.clean(backdrop); },
+                  onView: photo.setView,
+                } : null}
               />
             </div>
           )}
@@ -704,6 +860,8 @@ export default function FloorPage() {
               {saving ? 'Saving…' : 'Next item'}
             </button>
           </div>
+          </div>
+          )}
         </section>
 
         <aside className="h-fit rounded-card bg-white p-4 shadow-card sm:p-5 lg:sticky lg:top-28">
@@ -741,6 +899,7 @@ export default function FloorPage() {
                     </p>
                     <p className="text-xs text-gray-500">
                       {CONDITION_LABELS[item.condition]}
+                      {item.style ? ` · ${item.style}` : ''}
                       {item.giftAid ? ' · Gift Aid' : ''}
                     </p>
                   </div>

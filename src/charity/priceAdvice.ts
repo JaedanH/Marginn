@@ -9,8 +9,9 @@ import {
 } from './pricingGuide';
 
 export type PriceSource = 'shop_band' | 'unavailable';
-export type OnlineReason = 'live_value' | 'brand_check';
-export type OnlineValueSource = 'live' | 'unavailable';
+export type OnlineReason = 'live_value' | 'brand_check' | 'format_signal';
+/** estimate = UK shop-floor seed for a barcode item. Not a sold listing. */
+export type OnlineValueSource = 'live' | 'unavailable' | 'estimate';
 
 export interface CharityPriceAdvice {
   suggestedPriceGbp: number | null;

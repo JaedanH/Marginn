@@ -1,7 +1,10 @@
-import { useState } from 'react';
-import { attachEbayResult, draftListing, listPracticeItem } from '../../charity/marketplace';
+import { useEffect, useMemo, useState } from 'react';
+import { Copy, Download } from 'lucide-react';
+import { attachEbayResult, draftListing, listingClipboard, listPracticeItem } from '../../charity/marketplace';
 import { publishToEbaySandbox } from '../../charity/ebaySell';
 import { CATEGORY_LABELS, type ShopCategory, type ShopCondition } from '../../charity/pricingGuide';
+import type { StudioBackdrop } from '../../charity/studioPhoto';
+import StudioPhoto from './StudioPhoto';
 
 export default function ListOnlinePanel(props: {
   brand: string;
@@ -12,8 +15,23 @@ export default function ListOnlinePanel(props: {
   shopName: string;
   town: string;
   askingGbp: number;
+  autoList?: boolean;
+  creatorRole?: 'brand' | 'author';
+  formatLabel?: string;
+  priceNote?: string;
+  studio?: {
+    originalUrl: string;
+    cleanedUrl: string | null;
+    view: 'original' | 'clean';
+    busy: boolean;
+    note: string | null;
+    error: string | null;
+    backdrop: StudioBackdrop;
+    onClean: (backdrop: StudioBackdrop) => void;
+    onView: (view: 'original' | 'clean') => void;
+  } | null;
 }) {
-  const draft = draftListing({
+  const draft = useMemo(() => draftListing({
     brand: props.brand,
     category: props.category,
     condition: props.condition,
@@ -22,16 +40,67 @@ export default function ListOnlinePanel(props: {
     shopName: props.shopName,
     town: props.town,
     askingGbp: props.askingGbp,
-  });
+    creatorRole: props.creatorRole,
+    formatLabel: props.formatLabel,
+    priceNote: props.priceNote,
+  }), [
+    props.brand,
+    props.category,
+    props.condition,
+    props.sizeLabel,
+    props.style,
+    props.shopName,
+    props.town,
+    props.askingGbp,
+    props.creatorRole,
+    props.formatLabel,
+    props.priceNote,
+  ]);
   const [title, setTitle] = useState(draft.title);
   const [description, setDescription] = useState(draft.description);
   const [price, setPrice] = useState(String(draft.priceGbp));
   const [note, setNote] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [fallbackText, setFallbackText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setTitle(draft.title);
+    setDescription(draft.description);
+    setPrice(String(draft.priceGbp));
+    setNote(null);
+    setCopied(null);
+    setFallbackText(null);
+  }, [draft.title, draft.description, draft.priceGbp]);
+
+  const copy = async () => {
+    const text = listingClipboard({
+      title,
+      description,
+      priceGbp: Number(price) || props.askingGbp,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied('Copied. Paste the title, description, and price into Vinted or Depop.');
+      setFallbackText(null);
+    } catch {
+      setCopied('Clipboard was blocked. Select the text below and copy it.');
+      setFallbackText(text);
+    }
+  };
+
+  const download = () => {
+    const href = props.studio?.cleanedUrl;
+    if (!href) return;
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = 'marginn-studio-photo.png';
+    link.click();
+  };
 
   return (
     <form
-      className="mt-2 rounded-3xl border border-brand-200 bg-white p-3 shadow-card space-y-2"
+      className="mt-2 space-y-3 rounded-card border border-brand-200 bg-white p-3 shadow-card"
       onSubmit={(event) => {
         event.preventDefault();
         setBusy(true);
@@ -55,29 +124,67 @@ export default function ListOnlinePanel(props: {
         });
       }}
     >
-      <p className="text-sm font-semibold">List on Marginn and eBay</p>
-      <p className="text-xs text-gray-500">
-        Draft from the scan. Edit it, then list. The floor photo stays on this screen in practice mode and is not uploaded. eBay publish uses the official Sell API in the sandbox and does nothing until the shop connects an account.
-      </p>
+      <div>
+        <p className="text-sm font-semibold">List on Marginn and eBay</p>
+        <p className="mt-1 text-xs text-stone-500">
+          {props.autoList
+            ? 'Auto-list filled this draft from the scan. Check it, then publish with one tap. eBay stays in the sandbox until the shop connects.'
+            : 'Draft from the scan. Edit it, then list. eBay publish uses the official Sell API in the sandbox and does nothing until the shop connects.'}
+          {' '}Nothing is scraped from Vinted, Depop, or eBay.
+        </p>
+      </div>
+      {props.autoList && (
+        <p className="rounded-xl bg-brand-600 px-3 py-2 text-sm font-semibold text-white">
+          Ready to publish. One tap lists it on Marginn and sends it to the eBay sandbox.
+        </p>
+      )}
+      {props.studio?.originalUrl && (
+        <StudioPhoto
+          originalUrl={props.studio.originalUrl}
+          cleanedUrl={props.studio.cleanedUrl}
+          view={props.studio.view}
+          busy={props.studio.busy}
+          note={props.studio.note}
+          error={props.studio.error}
+          backdrop={props.studio.backdrop}
+          onClean={props.studio.onClean}
+          onView={props.studio.onView}
+        />
+      )}
       <label className="block text-sm font-medium">
         Title
-        <input className="mt-1 min-h-11 w-full rounded-full border border-gray-300 px-3 py-2" value={title} onChange={(event) => setTitle(event.target.value)} />
+        <input className="field-input" value={title} onChange={(event) => setTitle(event.target.value)} />
       </label>
       <label className="block text-sm font-medium">
         Description
-        <textarea className="mt-1 w-full rounded-3xl border border-gray-300 px-3 py-2" rows={3} value={description} onChange={(event) => setDescription(event.target.value)} />
+        <textarea className="field-input" rows={6} value={description} onChange={(event) => setDescription(event.target.value)} />
       </label>
       <label className="block text-sm font-medium">
-        Online price £
-        <input className="mt-1 min-h-11 w-28 rounded-full border border-gray-300 px-3 py-2" value={price} onChange={(event) => setPrice(event.target.value)} />
+        Suggested price £
+        <input className="field-input" value={price} onChange={(event) => setPrice(event.target.value)} />
       </label>
-      <p className="text-xs text-gray-500">
+      <p className="text-xs text-stone-500">
         {CATEGORY_LABELS[props.category]} · {props.condition} · {props.sizeLabel || 'size not set'} · {props.shopName}
+        {props.studio?.cleanedUrl ? ' · Clean photo ready to download.' : ' · Clean the photo to download a studio shot.'}
       </p>
-      <button type="submit" disabled={busy} className="btn-primary min-h-11 rounded-full px-5 disabled:opacity-50">
-        {busy ? 'Listing…' : 'List on Marginn and eBay'}
-      </button>
-      {note && <p className="text-sm text-gray-700">{note}</p>}
+      <div className="grid grid-cols-1 gap-2">
+        <button type="button" className="btn-secondary w-full" onClick={() => void copy()}>
+          <Copy className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
+          Copy for Vinted / Depop
+        </button>
+        <button type="button" className="btn-secondary w-full" disabled={!props.studio?.cleanedUrl} onClick={download}>
+          <Download className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
+          Download clean photo
+        </button>
+        <button type="submit" disabled={busy} className="btn-primary w-full disabled:opacity-50">
+          {busy ? 'Listing…' : props.autoList ? 'Publish to Marginn and eBay' : 'List on Marginn and eBay'}
+        </button>
+      </div>
+      {copied && <p className="text-sm text-brand-700">{copied}</p>}
+      {fallbackText && (
+        <textarea className="field-input" rows={6} readOnly value={fallbackText} aria-label="Listing text to copy" />
+      )}
+      {note && <p className="text-sm text-stone-700">{note}</p>}
     </form>
   );
 }

@@ -81,7 +81,9 @@
   }
 
   #price-tickets,
-  #price-tickets * {
+  #price-tickets *,
+  #postage-label,
+  #postage-label * {
     visibility: visible;
   }
 
@@ -91,6 +93,19 @@
     left: 0;
     top: 0;
     width: 100%;
+    background: white;
+  }
+
+  #postage-label {
+    display: block !important;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 4in !important;
+    height: 6in !important;
+    max-width: none !important;
+    min-height: 6in !important;
+    box-shadow: none !important;
     background: white;
   }
 

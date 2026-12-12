@@ -22,6 +22,11 @@ export type ShopCategory =
   | 'trainers'
   | 'shoes'
   | 'bag'
+  | 'book'
+  | 'vinyl'
+  | 'cd'
+  | 'dvd'
+  | 'game'
   | 'other';
 
 export type ShopCondition = 'good' | 'fair' | 'worn';
@@ -67,6 +72,11 @@ export const CATEGORY_LABELS: Record<ShopCategory, string> = {
   trainers: 'Trainers',
   shoes: 'Shoes',
   bag: 'Bag',
+  book: 'Book',
+  vinyl: 'Vinyl',
+  cd: 'CD',
+  dvd: 'DVD',
+  game: 'Video game',
   other: 'Other',
 };
 
@@ -145,6 +155,31 @@ const BANDS: Record<ShopCategory, Record<ShopCondition, PriceBand>> = {
     fair: { price: 4, low: 3, high: 6 },
     worn: { price: 2, low: 2, high: 4 },
   },
+  book: {
+    good: { price: 3, low: 2, high: 4 },
+    fair: { price: 2, low: 1, high: 3 },
+    worn: { price: 1, low: 1, high: 2 },
+  },
+  vinyl: {
+    good: { price: 6, low: 4, high: 8 },
+    fair: { price: 4, low: 3, high: 6 },
+    worn: { price: 2, low: 1, high: 3 },
+  },
+  cd: {
+    good: { price: 2, low: 1, high: 3 },
+    fair: { price: 1, low: 1, high: 2 },
+    worn: { price: 1, low: 1, high: 1 },
+  },
+  dvd: {
+    good: { price: 2, low: 1, high: 3 },
+    fair: { price: 1, low: 1, high: 2 },
+    worn: { price: 1, low: 1, high: 1 },
+  },
+  game: {
+    good: { price: 5, low: 3, high: 7 },
+    fair: { price: 3, low: 2, high: 5 },
+    worn: { price: 2, low: 1, high: 3 },
+  },
   other: {
     good: { price: 4, low: 3, high: 6 },
     fair: { price: 3, low: 2, high: 4 },
@@ -212,6 +247,11 @@ export function isPremiumBrand(brand: string): boolean {
 }
 
 const ITEM_TYPE_RULES: Array<[RegExp, ShopCategory]> = [
+  [/vinyl|\blp\b/i, 'vinyl'],
+  [/\b(cd|compact disc)\b/i, 'cd'],
+  [/dvd|blu-ray|\bvhs\b/i, 'dvd'],
+  [/video game|playstation|\bxbox\b|nintendo/i, 'game'],
+  [/\b(book|novel|hardback|paperback|isbn)\b/i, 'book'],
   [/trainer|sneaker|runner/i, 'trainers'],
   [/shoe|boot|loafer|heel|sandal/i, 'shoes'],
   [/hoodie|sweatshirt/i, 'hoodie'],
