@@ -62,12 +62,16 @@ function isCountingRun(payload: string): boolean {
   return up || down;
 }
 
-/** Codes worth sending to a GTIN index: the scanned code, plus the UPC-12 / EAN-13 twin. */
+/**
+ * Codes worth sending to a GTIN index.
+ * A 12-digit UPC-A is searched as its 13-digit EAN first. EBAY_GB listings
+ * almost always store that leading-zero form, and the bare UPC search often
+ * returns rows with no GTIN at all.
+ */
 export function gtinSearchForms(raw: string): string[] {
   const digits = barcodeDigits(raw);
   if (!digits) return [];
-  const forms = [digits];
-  if (digits.length === 13 && digits.startsWith("0")) forms.push(digits.slice(1));
-  else if (digits.length === 12) forms.push(`0${digits}`);
-  return [...new Set(forms)];
+  if (digits.length === 12) return [`0${digits}`, digits];
+  if (digits.length === 13 && digits.startsWith("0")) return [digits, digits.slice(1)];
+  return [digits];
 }

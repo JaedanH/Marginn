@@ -93,7 +93,9 @@ describe("eBay Browse GTIN lookup", () => {
       fetchImpl,
     });
     equal(hit, null);
-    equal(calls.length, 1);
+    equal(calls.length, 2);
+    ok(calls[1]?.url.includes("gtin=045496420055"));
+    ok(!calls.some((call) => call.url.includes("/item/")));
   });
 
   test("reads getItem when the summary omits the GTIN, and skips a mismatched item", async () => {
@@ -171,6 +173,47 @@ describe("eBay Browse GTIN lookup", () => {
     equal(calls.length, 2);
     ok(calls[0]?.url.includes(`gtin=${ZELDA}`));
     ok(calls[1]?.url.includes("gtin=045496420055"));
+  });
+
+  test("a 12-digit UPC searches the EAN-13 form first and continues when that form has no verified GTIN", async () => {
+    const upc = "045496420055";
+    const ean = "0045496420055";
+    const { fetchImpl, calls } = mockFetch([
+      {
+        test: (url) => url.includes(`gtin=${ean}`),
+        body: {
+          itemSummaries: [
+            { itemId: "v1|unverified|0", title: "Zelda listing with no catalogue GTIN" },
+          ],
+        },
+      },
+      {
+        test: (url) => url.includes(`gtin=${upc}`) && !url.includes(ean),
+        body: {
+          itemSummaries: [
+            {
+              title: "Zelda seller title",
+              product: {
+                title: "The Legend of Zelda: Breath of the Wild",
+                gtins: [upc],
+              },
+              categories: [{ categoryName: "Video Games" }],
+            },
+          ],
+        },
+      },
+    ]);
+    const hit = await searchEbayByGtin({
+      host: "https://api.ebay.com",
+      accessToken: "token",
+      gtin: upc,
+      fetchImpl,
+    });
+    equal(hit?.productTitle, "The Legend of Zelda: Breath of the Wild");
+    equal(calls.length, 2);
+    ok(calls[0]?.url.includes(`gtin=${ean}`));
+    ok(calls[1]?.url.includes(`gtin=${upc}`));
+    ok(!calls.some((call) => call.url.includes("/item/")));
   });
 });
 

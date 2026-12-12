@@ -36,7 +36,16 @@ export interface AskingPriceSummary {
 }
 
 const KIDS_WORD =
-  /\b(?:kids?|kiddies|children(?:['’]s)?|child|baby|babies|toddler|toddlers|infant|infants|newborn|newborns|youth|junior|juniors|boys?|girls?)\b/i;
+  /\b(?:kids?|kiddies|children(?:['’]s)?|child|baby|babies|toddler|toddlers|infant|infants|newborn|newborns|youth|teens?|junior|juniors|boys?|girls?)\b/i;
+
+const BUNDLE =
+  /\b(?:bundles?|job\s*lots?|joblots?|lots?\s+of|packs?\s+of|\d+\s*-?\s*packs?|x\s*[2-9]|tracksuits?|pyjamas?|pajamas?|(?:two|2)\s*(?:pc|piece)|multipacks?|multi[-\s]?packs?)\b|\bsets?\b/i;
+
+const DAMAGED =
+  /\b(?:faulty|spares?|repairs?|damaged|damage|ripped|stained|stains|for\s+parts|as[\s-]is|not\s+working)\b|(?<!button\s)\bholes?\b/i;
+
+const ACCESSORY =
+  /\b(?:wax\s+dressing|thornproof\s+dressing|hood\s+only|liner\s+only|belt\s+only|laces|insoles?|polish|care\s+kits?)\b/i;
 
 const KIDS_AGE =
   /\b(?:age|aged)\s*\d{1,2}\b|\b\d{1,2}\s*(?:-|–|to)\s*\d{1,2}\s*(?:months?|mths?|years?|yrs?|y)\b|\b\d{1,2}\s*(?:months?|mths?)\b|\b\d{1,2}\s*(?:years?|yrs)\b|\b\d{1,2}y\b|\b(?:0-3|3-6|6-9|9-12|12-18|18-24)\s*m(?:onths?)?\b/i;
@@ -86,24 +95,49 @@ export function isBrandNewListing(title: string, condition?: string | null): boo
   return titleSaysBrandNew(title);
 }
 
-function isPartsListing(title: string, condition?: string | null): boolean {
-  return /\b(?:for parts|not working|spares or repairs|faulty)\b/i.test(`${title} ${condition ?? ""}`);
+export function isBundleListing(title: string): boolean {
+  return BUNDLE.test(title);
+}
+
+export function queryAsksForBundle(query: string): boolean {
+  return BUNDLE.test(query);
+}
+
+export function isDamagedListing(title: string, condition?: string | null): boolean {
+  return DAMAGED.test(`${title} ${condition ?? ""}`);
+}
+
+export function queryAsksForDamaged(query: string): boolean {
+  return DAMAGED.test(query);
+}
+
+export function isAccessoryListing(title: string): boolean {
+  return ACCESSORY.test(title);
+}
+
+export function queryAsksForAccessory(query: string): boolean {
+  return ACCESSORY.test(query);
 }
 
 export function listingFitsCharityQuery(listing: BrowseListing, query: string): boolean {
   if (!listing.title || !(listing.price > 0)) return false;
-  if (isPartsListing(listing.title, listing.condition)) return false;
+  if (!queryAsksForDamaged(query) && isDamagedListing(listing.title, listing.condition)) return false;
+  if (!queryAsksForBundle(query) && isBundleListing(listing.title)) return false;
   const wantsNew = queryAsksForNew(query);
   const brandNew = isBrandNewListing(listing.title, listing.condition);
   if (wantsNew !== brandNew) return false;
   if (!queryAsksForKids(query) && queryIsAdultClothing(query) && isKidsListing(listing.title)) return false;
+  if (queryIsAdultClothing(query) && !queryAsksForAccessory(query) && isAccessoryListing(listing.title)) return false;
   return true;
 }
 
+/**
+ * Browse `conditions` accepts only NEW, USED, and UNSPECIFIED.
+ * Finer names such as USED_GOOD are ignored, and eBay then returns new stock too.
+ * https://developer.ebay.com/api-docs/buy/static/ref-buy-browse-filters.html
+ */
 export function browseFilter(query: string): string {
-  const conditions = queryAsksForNew(query)
-    ? "conditions:{NEW|LIKE_NEW|NEW_OTHER|NEW_WITH_DEFECTS}"
-    : "conditions:{USED|USED_EXCELLENT|USED_VERY_GOOD|USED_GOOD|USED_ACCEPTABLE}";
+  const conditions = queryAsksForNew(query) ? "conditions:{NEW}" : "conditions:{USED}";
   return `priceCurrency:GBP,buyingOptions:{FIXED_PRICE},${conditions}`;
 }
 
@@ -223,8 +257,9 @@ export function summariseAskingPrices(prices: number[]): AskingPriceSummary {
   }
   const trimmed = trimOutliers(valid);
   const used = trimmed.kept;
-  const low = used[0] ?? 0;
-  const high = used[used.length - 1] ?? low;
+  // Volunteers see the middle half of the cleaned sample, not the outer min and max.
+  const low = quantile(used, 0.25);
+  const high = quantile(used, 0.75);
   return {
     medianGbp: Math.round(medianOf(used)),
     lowGbp: Math.round(low),
@@ -256,13 +291,16 @@ export function charityPriceNote(input: {
   const summary = input.summary;
   const core = summary.medianGbp == null || summary.count === 0
     ? `No ${condition}${audience}eBay active asking prices matched on EBAY_GB.`
-    : `Median of ${summary.count} ${condition}${audience}eBay active asking prices on EBAY_GB, range £${summary.lowGbp}–£${summary.highGbp}.`;
+    : `Median of ${summary.count} ${condition}${audience}eBay active asking prices on EBAY_GB, middle half £${summary.lowGbp}–£${summary.highGbp}.`;
   const checked = input.scanned > 0
     ? ` Checked ${input.scanned} active listings (up to ${CHARITY_SAMPLE_TARGET} kept).`
     : "";
   const filters: string[] = [];
   if (!wantsNew) filters.push("brand-new (BNWT) listings were left out");
-  if (clothing && !wantsKids) filters.push("kids', baby, and youth listings were left out");
+  if (clothing && !wantsKids) filters.push("kids', baby, teen, and youth listings were left out");
+  if (clothing && !queryAsksForBundle(input.query) && !queryAsksForDamaged(input.query)) {
+    filters.push("bundles, damaged items, and spare accessories were left out");
+  }
   if (summary.outliersRemoved > 0) {
     const n = summary.outliersRemoved;
     filters.push(

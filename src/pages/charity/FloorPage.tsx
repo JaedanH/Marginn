@@ -759,7 +759,7 @@ export default function FloorPage() {
                 {quote.onlineOrigin === 'seed'
                   ? 'Seed data, not a sold listing. Not shown on the public rail.'
                   : quote.askingLowGbp != null && quote.askingHighGbp != null
-                    ? `Median of ${ebayCount} asking prices, range ${formatGbp(quote.askingLowGbp)}–${formatGbp(quote.askingHighGbp)}. Not sold prices.`
+                    ? `Median of ${ebayCount} asking prices, middle half ${formatGbp(quote.askingLowGbp)}–${formatGbp(quote.askingHighGbp)}. Not sold prices.`
                     : 'Active listings, not sold prices. Not shown on the public rail.'}
                 {quote.recommendedGbp != null ? ` Quick £${quote.railGbp} · recommended £${quote.recommendedGbp} · premium £${quote.premiumGbp}.` : ''}
               </p>

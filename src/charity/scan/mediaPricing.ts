@@ -113,7 +113,7 @@ export function quoteMedia(input: {
       : `High-value flag: the figure is at least £${threshold}.`;
   const askingLowGbp = origin === 'ebay-active' && typeof input.ebayLowGbp === 'number' ? input.ebayLowGbp : null;
   const askingHighGbp = origin === 'ebay-active' && typeof input.ebayHighGbp === 'number' ? input.ebayHighGbp : null;
-  const range = askingLowGbp != null && askingHighGbp != null ? `, range £${askingLowGbp}–£${askingHighGbp}` : '';
+  const range = askingLowGbp != null && askingHighGbp != null ? `, middle half £${askingLowGbp}–£${askingHighGbp}` : '';
   const sourceLine = origin === 'ebay-active'
     ? `Online resale is the median of ${input.ebayCount} eBay active asking prices${range}, not sold prices.`
     : 'Estimated online resale. This is a UK shop-floor seed estimate, not a sold listing and not a live eBay price.';

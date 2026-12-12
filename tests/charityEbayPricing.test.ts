@@ -31,14 +31,16 @@ describe("ebay-browse sample size", () => {
     const params = browseSearchParams("Zara wool coat", 0, CHARITY_PAGE_LIMIT);
     equal(params.get("limit"), "50");
     equal(params.get("q"), "Zara wool coat");
-    ok(String(params.get("filter")).includes("USED_GOOD"));
-    ok(!String(params.get("filter")).includes("NEW|"));
+    ok(String(params.get("filter")).includes("conditions:{USED}"));
+    ok(!String(params.get("filter")).includes("USED_GOOD"));
+    ok(!String(params.get("filter")).includes("NEW"));
   });
 
   test("a BNWT query switches the Browse condition filter to new", () => {
     const params = browseSearchParams("BNWT Barbour jacket", 50, 50);
     equal(params.get("offset"), "50");
-    ok(String(params.get("filter")).includes("conditions:{NEW|"));
+    ok(String(params.get("filter")).includes("conditions:{NEW}"));
+    ok(!String(params.get("filter")).includes("USED"));
   });
 
   test("fills 50 pre-owned adult listings from a second page when the first page is mostly kids and BNWT", async () => {
@@ -75,8 +77,8 @@ describe("ebay-browse sample size", () => {
     ok(quote.note.includes("pre-owned adult"));
     ok(quote.note.includes("Not sold prices"));
     ok(quote.note.includes("Brand-new (BNWT) listings were left out."));
-    ok(quote.note.includes("Kids', baby, and youth listings were left out."));
-    ok(quote.note.includes("range £51–£51"));
+    ok(quote.note.includes("Kids', baby, teen, and youth listings were left out."));
+    ok(quote.note.includes("middle half £51–£51"));
     ok(!quote.note.includes("EBAY_ALLOW_PRODUCTION"));
   });
 
@@ -103,6 +105,7 @@ describe("kids and BNWT filters", () => {
     "NEXT Unisex Kids Christmas Knit Jumper, Blue Reindeer, Crew Neck, 13-14Y",
     "Primark Cares Boys Skateboarding Graphic T-Shirt Red 13-14Y",
     "Primark Boys Sports Graphic Logo Crew Neck Short Sleeve T-Shirt Burgundy 13-14Y",
+    "Nike Tech Fleece Hoodie Teen XL Regular",
   ];
   const keptAdult = [
     "Barbour International Duke Waxed Cotton Jacket Black Men’s L 42\" MWX0337BK91",
@@ -191,6 +194,42 @@ describe("kids and BNWT filters", () => {
     );
     equal(kept.length, 0);
   });
+
+  test("drops teen, bundle, damaged, and accessory listings from an adult clothing search", () => {
+    const dropped = [
+      "Nike Tech Fleece Hoodie Teen XL",
+      "Primark 3 pack t-shirt bundle",
+      "Primark pyjama set",
+      "Nike Tech Fleece tracksuit",
+      "Next t-shirt job lot",
+      "Levis 501 jeans ripped and stained",
+      "Levis 501 jeans for parts",
+      "Barbour wax jacket as is",
+      "Barbour Thornproof Dressing wax",
+      "Dr Martens spare laces",
+      "Barbour hood only",
+    ];
+    for (const title of dropped) {
+      const kept = selectCharityListings([listing(title, 15, "Pre-owned")], title.includes("Dr Martens") ? "Dr Martens boots" : title.includes("Levis") ? "Levis 501 jeans" : title.includes("Barbour") ? "Barbour wax jacket" : title.includes("Nike") ? "Nike Tech Fleece hoodie" : "Primark t-shirt");
+      equal(kept.length, 0, title);
+    }
+    const keptWearable = selectCharityListings(
+      [
+        listing("Nike Tech Fleece Hoodie Black Mens L", 40),
+        listing("Primark mens t-shirt size L", 4),
+        listing("Levis 501 jeans W32 L32", 22),
+        listing("Barbour wax jacket size L", 120),
+        listing("Dr Martens 1460 boots UK 9", 70),
+      ],
+      "Nike Tech Fleece hoodie",
+    );
+    equal(keptWearable.map((item) => item.title).includes("Nike Tech Fleece Hoodie Black Mens L"), true);
+    const asked = selectCharityListings(
+      [listing("Next pyjama set age 8", 8), listing("Next pyjama set BNWT", 20, "New")],
+      "pyjama set",
+    );
+    deepEqual(asked.map((item) => item.title), ["Next pyjama set age 8"]);
+  });
 });
 
 describe("median and range", () => {
@@ -199,9 +238,11 @@ describe("median and range", () => {
     equal(summary.outliersRemoved, 1);
     ok(!summary.prices.includes(400));
     equal(summary.medianGbp, 13);
-    equal(summary.lowGbp, 10);
-    equal(summary.highGbp, 18);
+    equal(summary.lowGbp, 12);
+    equal(summary.highGbp, 15);
     equal(summary.count, 9);
+    ok(summary.lowGbp != null && summary.lowGbp > 10);
+    ok(summary.highGbp != null && summary.highGbp < 18);
   });
 
   test("drops a spike when the rest of the sample is the same price", () => {
@@ -216,8 +257,8 @@ describe("median and range", () => {
     equal(summary.outliersRemoved, 0);
     equal(summary.count, 9);
     equal(summary.medianGbp, 4);
-    equal(summary.lowGbp, 2);
-    equal(summary.highGbp, 6);
+    equal(summary.lowGbp, 3);
+    equal(summary.highGbp, 5);
   });
 
   test("uses the first 50 prices when more qualifying listings are supplied", () => {
@@ -232,7 +273,24 @@ describe("median and range", () => {
     });
     equal(quote.count, 50);
     equal(quote.median_gbp, 35);
+    equal(quote.low_gbp, 22);
+    equal(quote.high_gbp, 47);
+    ok(quote.low_gbp != null && quote.low_gbp > 10);
+    ok(quote.high_gbp != null && quote.high_gbp < 59);
+    ok(quote.note.includes("middle half £22–£47"));
     ok(quote.note.includes("Live Browse stays off unless EBAY_ENV=production and EBAY_ALLOW_PRODUCTION=true."));
+  });
+
+  test("reports the middle half of a wide pre-owned sample, not the outer prices", () => {
+    const prices = [80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190];
+    const summary = summariseAskingPrices(prices);
+    equal(summary.outliersRemoved, 0);
+    equal(summary.count, prices.length);
+    equal(summary.medianGbp, 135);
+    equal(summary.lowGbp, 108);
+    equal(summary.highGbp, 163);
+    ok(summary.lowGbp != null && summary.lowGbp > (prices[0] ?? 0));
+    ok(summary.highGbp != null && summary.highGbp < (prices[prices.length - 1] ?? 0));
   });
 
   test("says when a kids or brand-new query changed the filter", () => {

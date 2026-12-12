@@ -23,8 +23,9 @@ export interface EbayGtinHit {
 }
 
 const SEARCH_LIMIT = 5;
-const DETAIL_LIMIT = 3;
-const REQUEST_TIMEOUT_MS = 8000;
+const DETAIL_CAP = 2;
+const SEARCH_TIMEOUT_MS = 6000;
+const DETAIL_TIMEOUT_MS = 3500;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -175,6 +176,7 @@ async function readJson(
   url: string,
   accessToken: string,
   marketplaceId: string,
+  timeoutMs: number,
 ): Promise<unknown | null> {
   try {
     const response = await fetchImpl(url, {
@@ -183,7 +185,7 @@ async function readJson(
         "X-EBAY-C-MARKETPLACE-ID": marketplaceId,
         Accept: "application/json",
       },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) return null;
     return await response.json();
@@ -196,44 +198,35 @@ function itemIdOf(item: Record<string, unknown>): string {
   return stringField(item, "itemId");
 }
 
-async function searchForm(args: {
+async function searchSummaries(args: {
   host: string;
   accessToken: string;
   scanned: string;
   form: string;
   marketplaceId: string;
   fetchImpl: typeof fetch;
-}): Promise<{ hit: EbayGtinHit | null; empty: boolean; failed: boolean }> {
+}): Promise<{ hit: EbayGtinHit | null; detailIds: string[]; failed: boolean }> {
   const params = new URLSearchParams({
     gtin: args.form,
     limit: String(SEARCH_LIMIT),
     fieldgroups: "PRODUCT",
   });
   const url = `${args.host}/buy/browse/v1/item_summary/search?${params}`;
-  const body = await readJson(args.fetchImpl, url, args.accessToken, args.marketplaceId);
-  if (!body) return { hit: null, empty: false, failed: true };
+  const body = await readJson(args.fetchImpl, url, args.accessToken, args.marketplaceId, SEARCH_TIMEOUT_MS);
+  if (!body) return { hit: null, detailIds: [], failed: true };
   const root = asRecord(body);
   const summaries = Array.isArray(root?.itemSummaries) ? root.itemSummaries : [];
-  if (summaries.length === 0) return { hit: null, empty: true, failed: false };
-
-  const needsDetail: string[] = [];
+  const detailIds: string[] = [];
   for (const summary of summaries) {
     const hit = hitFromEbayItem(summary, args.scanned);
-    if (hit) return { hit, empty: false, failed: false };
+    if (hit) return { hit, detailIds: [], failed: false };
     const record = asRecord(summary);
     const id = record ? itemIdOf(record) : "";
     if (id && collectGtins(record ?? {}).length === 0 && identifierAspectGtins(readAspects(record ?? {})).length === 0) {
-      needsDetail.push(id);
+      detailIds.push(id);
     }
   }
-
-  for (const itemId of needsDetail.slice(0, DETAIL_LIMIT)) {
-    const detailUrl = `${args.host}/buy/browse/v1/item/${encodeURIComponent(itemId)}?fieldgroups=PRODUCT`;
-    const detail = await readJson(args.fetchImpl, detailUrl, args.accessToken, args.marketplaceId);
-    const hit = hitFromEbayItem(detail, args.scanned);
-    if (hit) return { hit, empty: false, failed: false };
-  }
-  return { hit: null, empty: false, failed: false };
+  return { hit: null, detailIds, failed: false };
 }
 
 export async function searchEbayByGtin(args: {
@@ -247,8 +240,9 @@ export async function searchEbayByGtin(args: {
   const fetchImpl = args.fetchImpl ?? fetch;
   const marketplaceId = args.marketplaceId ?? "EBAY_GB";
   const forms = gtinSearchForms(args.gtin);
+  const detailIds: string[] = [];
   for (const form of forms) {
-    const outcome = await searchForm({
+    const outcome = await searchSummaries({
       host: args.host,
       accessToken: args.accessToken,
       scanned: args.gtin,
@@ -257,7 +251,18 @@ export async function searchEbayByGtin(args: {
       fetchImpl,
     });
     if (outcome.hit) return outcome.hit;
-    if (outcome.failed || !outcome.empty) return null;
+    if (outcome.failed) continue;
+    for (const id of outcome.detailIds) {
+      if (!detailIds.includes(id)) detailIds.push(id);
+    }
+  }
+  // Item details are the slow path. Try every GTIN form's summaries first so a
+  // 12-digit UPC does not wait on getItem before the 13-digit EAN search.
+  for (const itemId of detailIds.slice(0, DETAIL_CAP)) {
+    const detailUrl = `${args.host}/buy/browse/v1/item/${encodeURIComponent(itemId)}?fieldgroups=PRODUCT`;
+    const detail = await readJson(fetchImpl, detailUrl, args.accessToken, marketplaceId, DETAIL_TIMEOUT_MS);
+    const hit = hitFromEbayItem(detail, args.gtin);
+    if (hit) return hit;
   }
   return null;
 }

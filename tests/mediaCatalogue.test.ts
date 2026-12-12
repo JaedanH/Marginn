@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import { equal, ok } from "node:assert/strict";
-import { lookupCatalogue, parseBarcode } from "../supabase/functions/_shared/mediaCatalogue.ts";
+import { cleanSellerTitle, lookupCatalogue, parseBarcode } from "../supabase/functions/_shared/mediaCatalogue.ts";
 import type { EbayGtinHit } from "../supabase/functions/_shared/ebayGtinLookup.ts";
 import { mockFetch } from "./mockFetch.ts";
 
@@ -240,6 +240,40 @@ describe("lookup-media GTIN fallback", () => {
     equal(record.format, "book");
     equal(record.title, "Nineteen Eighty-Four");
     equal(ebayCalled, false);
+  });
+
+  test("cleans seller noise from a raw eBay title and leaves a catalogue title alone", async () => {
+    equal(
+      cleanSellerTitle("The Bourne Identity DVD Matt Damon. Cert 12. 2007 NEW & SEALED"),
+      "The Bourne Identity DVD Matt Damon. Cert 12. 2007",
+    );
+    equal(
+      cleanSellerTitle("Zelda Breath of the Wild CARTRIDGE ONLY FULLY WORKING FAST FREE POST VG+"),
+      "Zelda Breath of the Wild",
+    );
+    equal(cleanSellerTitle("Rumours PRE-OWNED VERY GOOD CONDITION"), "Rumours");
+    const noisy = "The Bourne Identity DVD Matt Damon. Cert 12. 2007 NEW & SEALED";
+    const { fetchImpl } = mockFetch([
+      { test: (url) => url.includes("musicbrainz.org"), body: { releases: [] } },
+    ]);
+    const cleaned = await lookupCatalogue(parsed(DVD), {
+      fetchImpl,
+      ebayGtin: () => Promise.resolve({
+        ...discHit(noisy, "DVD", ["DVDs & Blu-ray"]),
+        productTitle: "",
+        title: noisy,
+      }),
+    });
+    equal(cleaned.title, "The Bourne Identity DVD Matt Damon. Cert 12. 2007");
+    equal(cleaned.format, "dvd");
+    const catalogue = await lookupCatalogue(parsed(DVD), {
+      fetchImpl,
+      ebayGtin: () => Promise.resolve({
+        ...discHit("The Bourne Identity", "DVD", ["DVDs & Blu-ray"]),
+        title: noisy,
+      }),
+    });
+    equal(catalogue.title, "The Bourne Identity");
   });
 });
 

@@ -587,12 +587,36 @@ function formatFromEbay(hit: EbayGtinHit): { format: MediaFormat; formatLabel: s
   return { format: "unknown", formatLabel: "Barcode", category: "other" };
 }
 
+const SELLER_TITLE_NOISE = [
+  /\bbrand\s+new\b/gi,
+  /\bnew\s*(?:&|and)\s*sealed\b/gi,
+  /\bpre[-\s]?owned\b/gi,
+  /\bcartridge\s+only\b/gi,
+  /\bfully\s+working\b/gi,
+  /\bfast\s+free\s+post(?:age)?\b/gi,
+  /\bvery\s+good\s+condition\b/gi,
+  /\bvg\s*\+/gi,
+];
+
+/** Strip seller condition and postage noise when the catalogue title is missing. */
+export function cleanSellerTitle(title: string): string {
+  let text = title;
+  for (const pattern of SELLER_TITLE_NOISE) text = text.replace(pattern, " ");
+  text = text
+    .replace(/\s+[|•]+\s+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([.,])/g, "$1")
+    .replace(/^[.\-|,\s]+|[.\-|,\s]+$/g, "")
+    .trim();
+  return text || title.trim();
+}
+
 function recordFromEbayHit(
   parsed: Extract<ParsedBarcode, { ok: true }>,
   hit: EbayGtinHit,
 ): MediaRecord {
   const detected = formatFromEbay(hit);
-  const title = (hit.productTitle || hit.title).trim();
+  const title = (hit.productTitle.trim() || cleanSellerTitle(hit.title)).trim();
   const formatLabel = detected.formatLabel === "Barcode"
     ? barcodeKindLabel(parsed.kind)
     : detected.formatLabel;

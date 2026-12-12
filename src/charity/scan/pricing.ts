@@ -118,7 +118,7 @@ export function quotePrice(input: {
     : 'Generic category price. The brand was not confirmed, so the unbranded seed for this category is used.';
   const askingLowGbp = origin === 'ebay-active' && typeof input.ebayLowGbp === 'number' ? input.ebayLowGbp : null;
   const askingHighGbp = origin === 'ebay-active' && typeof input.ebayHighGbp === 'number' ? input.ebayHighGbp : null;
-  const range = askingLowGbp != null && askingHighGbp != null ? `, range £${askingLowGbp}–£${askingHighGbp}` : '';
+  const range = askingLowGbp != null && askingHighGbp != null ? `, middle half £${askingLowGbp}–£${askingHighGbp}` : '';
   const sourceLine = origin === 'ebay-active'
     ? `Online figure is the median of ${input.ebayCount} eBay active asking prices (Browse API)${range}, not sold prices.`
     : 'This online figure is the seed table, not a sold listing.';

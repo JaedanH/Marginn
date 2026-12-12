@@ -34,7 +34,7 @@ describe("strict barcode equivalence", () => {
 
   test("searches the scanned code and its UPC/EAN twin only", () => {
     deepEqual(gtinSearchForms("0045496420055"), ["0045496420055", "045496420055"]);
-    deepEqual(gtinSearchForms("075992731324"), ["075992731324", "0075992731324"]);
+    deepEqual(gtinSearchForms("075992731324"), ["0075992731324", "075992731324"]);
     deepEqual(gtinSearchForms("1234567890128"), ["1234567890128"]);
     deepEqual(gtinSearchForms("5030917285257"), ["5030917285257"]);
   });

@@ -253,7 +253,7 @@ export default function BarcodeScanPanel(props: {
               <p className="mt-1 text-2xl font-bold">{formatGbp(quote.onlineValueGbp)}</p>
               {quote.askingLowGbp != null && quote.askingHighGbp != null && (
                 <p className="mt-1 text-xs text-stone-500">
-                  Median of {hit.ebay.count}, range {formatGbp(quote.askingLowGbp)}–{formatGbp(quote.askingHighGbp)}. Not sold prices.
+                  Median of {hit.ebay.count}, middle half {formatGbp(quote.askingLowGbp)}–{formatGbp(quote.askingHighGbp)}. Not sold prices.
                 </p>
               )}
               {quote.estimate && (
