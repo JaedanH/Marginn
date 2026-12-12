@@ -82,6 +82,7 @@ export function quoteMedia(input: {
   ebayActiveMedianGbp: number | null;
   ebayLowGbp?: number | null;
   ebayHighGbp?: number | null;
+  ebayEstimatedSold?: boolean;
   ebayCount: number;
   railRatio?: number;
   sendOnlineThresholdGbp?: number;
@@ -114,9 +115,11 @@ export function quoteMedia(input: {
   const askingLowGbp = origin === 'ebay-active' && typeof input.ebayLowGbp === 'number' ? input.ebayLowGbp : null;
   const askingHighGbp = origin === 'ebay-active' && typeof input.ebayHighGbp === 'number' ? input.ebayHighGbp : null;
   const range = askingLowGbp != null && askingHighGbp != null ? `, middle half £${askingLowGbp}–£${askingHighGbp}` : '';
-  const sourceLine = origin === 'ebay-active'
-    ? `Online resale is the median of ${input.ebayCount} eBay active asking prices${range}, not sold prices.`
-    : 'Estimated online resale. This is a UK shop-floor seed estimate, not a sold listing and not a live eBay price.';
+  const sourceLine = origin !== 'ebay-active'
+    ? 'Estimated online resale. This is a UK shop-floor seed estimate, not a sold listing and not a live eBay price.'
+    : input.ebayEstimatedSold
+      ? `Estimated sold price${range}. About 15% below live eBay UK pre-owned asking prices. Not eBay sold history.`
+      : `Online resale is the median of ${input.ebayCount} eBay active asking prices${range}. These are asking prices, not an estimated sold price.`;
   const floorLine = `Shop-floor price is ${Math.round(ratio * 100)}% of that figure, aimed at about 14 days.`;
   const choice = sendOnline
     ? 'The shop decides. Nothing is listed until you use the form.'

@@ -77,6 +77,7 @@ export default function FloorPage() {
   const [ebayMedian, setEbayMedian] = useState<number | null>(null);
   const [ebayLow, setEbayLow] = useState<number | null>(null);
   const [ebayHigh, setEbayHigh] = useState<number | null>(null);
+  const [ebayEstimatedSold, setEbayEstimatedSold] = useState(false);
   const [ebayCount, setEbayCount] = useState(0);
   const [railRatio, setRailRatio] = useState(0.4);
   const [sendThreshold, setSendThreshold] = useState(25);
@@ -156,11 +157,12 @@ export default function FloorPage() {
       ebayActiveMedianGbp: ebayMedian,
       ebayLowGbp: ebayLow,
       ebayHighGbp: ebayHigh,
+      ebayEstimatedSold,
       ebayCount,
       railRatio: workspace.activeShop?.rail_ratio ?? railRatio,
       sendOnlineThresholdGbp: workspace.activeShop?.send_online_threshold_gbp ?? sendThreshold,
     }),
-    [category, condition, brand, conf.brand, ebayMedian, ebayLow, ebayHigh, ebayCount, railRatio, sendThreshold, workspace.activeShop],
+    [category, condition, brand, conf.brand, ebayMedian, ebayLow, ebayHigh, ebayEstimatedSold, ebayCount, railRatio, sendThreshold, workspace.activeShop],
   );
   const advice = {
     suggestedPriceGbp: quote.railGbp,
@@ -221,6 +223,7 @@ export default function FloorPage() {
       setEbayMedian(ebay.medianGbp);
       setEbayLow(ebay.lowGbp);
       setEbayHigh(ebay.highGbp);
+      setEbayEstimatedSold(ebay.estimatedSold);
       setEbayCount(ebay.count);
       setIdNote(`${result.note} ${ebay.note}`.trim());
       const front = shots.find((shot) => shot.role === 'front');
@@ -258,6 +261,7 @@ export default function FloorPage() {
     setEbayMedian(null);
     setEbayLow(null);
     setEbayHigh(null);
+    setEbayEstimatedSold(false);
     setEbayCount(0);
     setCaptureKey((key) => key + 1);
     setIdNote('Next item. Photo, confirm, print.');
@@ -750,7 +754,9 @@ export default function FloorPage() {
             </div>
             <div className="rounded-3xl border border-brand-100 bg-paper p-3">
               <p className="text-xs uppercase tracking-widest text-gray-500">
-                {quote.onlineOrigin === 'ebay-active' ? 'eBay active asking price' : quote.onlineOrigin === 'seed' ? 'Seed table estimate' : 'Online figure'}
+                {quote.onlineOrigin === 'ebay-active'
+                  ? (ebayEstimatedSold ? 'Estimated sold price' : 'eBay active asking price')
+                  : quote.onlineOrigin === 'seed' ? 'Seed table estimate' : 'Online figure'}
               </p>
               <p className="text-2xl font-bold mt-1">
                 {quote.onlineValueGbp == null ? 'Not available' : formatGbp(quote.onlineValueGbp)}
@@ -758,8 +764,8 @@ export default function FloorPage() {
               <p className="text-xs text-gray-500 mt-1">
                 {quote.onlineOrigin === 'seed'
                   ? 'Seed data, not a sold listing. Not shown on the public rail.'
-                  : quote.askingLowGbp != null && quote.askingHighGbp != null
-                    ? `Median of ${ebayCount} asking prices, middle half ${formatGbp(quote.askingLowGbp)}–${formatGbp(quote.askingHighGbp)}. Not sold prices.`
+                  : ebayEstimatedSold && quote.askingLowGbp != null && quote.askingHighGbp != null
+                    ? `Middle half ${formatGbp(quote.askingLowGbp)}–${formatGbp(quote.askingHighGbp)}. About 15% below live eBay UK pre-owned asking prices. Not eBay sold history.`
                     : 'Active listings, not sold prices. Not shown on the public rail.'}
                 {quote.recommendedGbp != null ? ` Quick £${quote.railGbp} · recommended £${quote.recommendedGbp} · premium £${quote.premiumGbp}.` : ''}
               </p>

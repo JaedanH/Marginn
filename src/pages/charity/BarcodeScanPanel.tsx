@@ -59,6 +59,7 @@ export default function BarcodeScanPanel(props: {
       ebayActiveMedianGbp: hit.ebay.medianGbp,
       ebayLowGbp: hit.ebay.lowGbp,
       ebayHighGbp: hit.ebay.highGbp,
+      ebayEstimatedSold: hit.ebay.estimatedSold,
       ebayCount: hit.ebay.count,
       railRatio: props.railRatio,
       sendOnlineThresholdGbp: props.thresholdGbp,
@@ -248,12 +249,14 @@ export default function BarcodeScanPanel(props: {
             </div>
             <div className="rounded-3xl border border-brand-100 bg-paper p-3">
               <p className="text-xs uppercase tracking-widest text-gray-500">
-                {quote.estimate ? 'Estimated online resale' : 'eBay active asking price'}
+                {quote.estimate ? 'Estimated online resale' : hit.ebay.estimatedSold ? 'Estimated sold price' : 'eBay active asking price'}
               </p>
               <p className="mt-1 text-2xl font-bold">{formatGbp(quote.onlineValueGbp)}</p>
               {quote.askingLowGbp != null && quote.askingHighGbp != null && (
                 <p className="mt-1 text-xs text-stone-500">
-                  Median of {hit.ebay.count}, middle half {formatGbp(quote.askingLowGbp)}–{formatGbp(quote.askingHighGbp)}. Not sold prices.
+                  {hit.ebay.estimatedSold
+                    ? `Middle half ${formatGbp(quote.askingLowGbp)}–${formatGbp(quote.askingHighGbp)}. About 15% below live eBay UK pre-owned asking prices. Not eBay sold history.`
+                    : `Middle half ${formatGbp(quote.askingLowGbp)}–${formatGbp(quote.askingHighGbp)}. Asking prices, not an estimated sold price.`}
                 </p>
               )}
               {quote.estimate && (

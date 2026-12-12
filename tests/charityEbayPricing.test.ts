@@ -8,9 +8,12 @@ import {
   CHARITY_SAMPLE_TARGET,
   browseSearchParams,
   collectCharitySample,
+  estimatedSoldGbp,
   isBrandNewListing,
+  isBundleListing,
   isKidsListing,
   parseBrowseListing,
+  queryIsAdultClothing,
   quoteCharityBrowse,
   selectCharityListings,
   summariseAskingPrices,
@@ -70,15 +73,22 @@ describe("ebay-browse sample size", () => {
       listings: sample.listings,
       scanned: sample.scanned,
     });
-    equal(quote.median_gbp, 51);
+    equal(quote.median_gbp, 43);
     equal(quote.count, 50);
-    equal(quote.low_gbp, 51);
-    equal(quote.high_gbp, 51);
+    equal(quote.low_gbp, 43);
+    equal(quote.high_gbp, 43);
+    equal(quote.active_asking_median_gbp, 51);
+    equal(quote.active_asking_low_gbp, 51);
+    equal(quote.active_asking_high_gbp, 51);
+    equal(quote.estimated_sold, true);
+    equal(quote.asking_to_sold_rate, 0.85);
     ok(quote.note.includes("pre-owned adult"));
-    ok(quote.note.includes("Not sold prices"));
+    ok(quote.note.includes("Estimated sold price £43 from 50 pre-owned adult eBay listings"));
+    ok(quote.note.includes("About 15% below live eBay UK pre-owned asking prices"));
+    ok(quote.note.includes("asking median £51, middle half £51–£51"));
+    ok(quote.note.includes("Not eBay sold history."));
     ok(quote.note.includes("Brand-new (BNWT) listings were left out."));
     ok(quote.note.includes("Kids', baby, teen, and youth listings were left out."));
-    ok(quote.note.includes("middle half £51–£51"));
     ok(!quote.note.includes("EBAY_ALLOW_PRODUCTION"));
   });
 
@@ -230,6 +240,26 @@ describe("kids and BNWT filters", () => {
     );
     deepEqual(asked.map((item) => item.title), ["Next pyjama set age 8"]);
   });
+
+  test("treats a singular dress search as adult clothing and keeps set-in sleeves", () => {
+    ok(queryIsAdultClothing("Whistles midi dress"));
+    ok(queryIsAdultClothing("Whistles midi dresses"));
+    ok(!isBundleListing("Whistles midi dress with set-in sleeve"));
+    ok(isBundleListing("Whistles matching set"));
+    ok(isBundleListing("Next pyjama set"));
+    ok(isBundleListing("Nike 2-piece set"));
+    ok(isBundleListing("Cotton tracksuit set"));
+    const kept = selectCharityListings(
+      [
+        listing("Whistles midi dress with set-in sleeve", 28),
+        listing("Whistles kids dress age 6", 8),
+        listing("Whistles matching set", 40),
+        listing("Whistles dress BNWT", 60, "New"),
+      ],
+      "Whistles midi dress",
+    );
+    deepEqual(kept.map((item) => item.title), ["Whistles midi dress with set-in sleeve"]);
+  });
 });
 
 describe("median and range", () => {
@@ -272,13 +302,36 @@ describe("median and range", () => {
       scanned: 60,
     });
     equal(quote.count, 50);
-    equal(quote.median_gbp, 35);
-    equal(quote.low_gbp, 22);
-    equal(quote.high_gbp, 47);
-    ok(quote.low_gbp != null && quote.low_gbp > 10);
-    ok(quote.high_gbp != null && quote.high_gbp < 59);
-    ok(quote.note.includes("middle half £22–£47"));
+    equal(quote.active_asking_median_gbp, 35);
+    equal(quote.active_asking_low_gbp, 22);
+    equal(quote.active_asking_high_gbp, 47);
+    equal(quote.median_gbp, 30);
+    equal(quote.low_gbp, 19);
+    equal(quote.high_gbp, 40);
+    ok(quote.note.includes("Estimated sold price £30 from 50 pre-owned adult eBay listings, middle half £19–£40"));
+    ok(quote.note.includes("asking median £35, middle half £22–£47"));
+    ok(quote.note.includes("Not eBay sold history."));
     ok(quote.note.includes("Live Browse stays off unless EBAY_ENV=production and EBAY_ALLOW_PRODUCTION=true."));
+  });
+
+  test("turns asking prices into an estimated sold price about 15% lower", () => {
+    equal(estimatedSoldGbp(100), 85);
+    equal(estimatedSoldGbp(51), 43);
+    equal(estimatedSoldGbp(8), 7);
+    equal(estimatedSoldGbp(1), 1);
+    const quote = quoteCharityBrowse({
+      mode: "production",
+      query: "Zara wool coat",
+      listings: [listing("Zara wool coat", 20), listing("Zara wool coat", 40), listing("Zara wool coat", 60), listing("Zara wool coat", 80)],
+      scanned: 4,
+    });
+    equal(quote.active_asking_median_gbp, 50);
+    equal(quote.median_gbp, 43);
+    equal(quote.estimated_sold, true);
+    ok(quote.note.includes("Estimated sold price"));
+    ok(quote.note.includes("About 15% below live eBay UK pre-owned asking prices"));
+    ok(quote.note.includes("Not eBay sold history."));
+    ok(quote.low_gbp != null && quote.high_gbp != null && quote.median_gbp != null && quote.low_gbp <= quote.median_gbp && quote.median_gbp <= quote.high_gbp);
   });
 
   test("reports the middle half of a wide pre-owned sample, not the outer prices", () => {
@@ -301,6 +354,10 @@ describe("median and range", () => {
       scanned: 10,
     });
     ok(kids.note.includes("pre-owned kids'"));
+    ok(kids.note.includes("Estimated sold price £5"));
+    ok(kids.note.includes("Not eBay sold history."));
+    equal(kids.median_gbp, 5);
+    equal(kids.active_asking_median_gbp, 6);
     ok(!kids.note.includes("youth listings were left out"));
     const fresh = quoteCharityBrowse({
       mode: "production",
@@ -310,6 +367,10 @@ describe("median and range", () => {
     });
     ok(fresh.note.includes("brand-new adult"));
     ok(!fresh.note.includes("brand-new (BNWT) listings were left out"));
+    ok(!fresh.note.includes("15% below"));
+    equal(fresh.estimated_sold, false);
+    equal(fresh.median_gbp, 180);
+    equal(fresh.active_asking_median_gbp, 180);
     const none = quoteCharityBrowse({
       mode: "production",
       query: "Zara wool coat",

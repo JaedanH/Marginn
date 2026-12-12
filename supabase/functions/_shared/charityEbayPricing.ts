@@ -39,7 +39,7 @@ const KIDS_WORD =
   /\b(?:kids?|kiddies|children(?:['’]s)?|child|baby|babies|toddler|toddlers|infant|infants|newborn|newborns|youth|teens?|junior|juniors|boys?|girls?)\b/i;
 
 const BUNDLE =
-  /\b(?:bundles?|job\s*lots?|joblots?|lots?\s+of|packs?\s+of|\d+\s*-?\s*packs?|x\s*[2-9]|tracksuits?|pyjamas?|pajamas?|(?:two|2)\s*(?:pc|piece)|multipacks?|multi[-\s]?packs?)\b|\bsets?\b/i;
+  /\b(?:bundles?|job\s*lots?|joblots?|lots?\s+of|packs?\s+of|\d+\s*-?\s*packs?|x\s*[2-9]|tracksuits?|pyjamas?|pajamas?|(?:two|2|three|3)[\s-]*(?:pc|piece)s?|multipacks?|multi[-\s]?packs?|matching\s+sets?)\b/i;
 
 const DAMAGED =
   /\b(?:faulty|spares?|repairs?|damaged|damage|ripped|stained|stains|for\s+parts|as[\s-]is|not\s+working)\b|(?<!button\s)\bholes?\b/i;
@@ -51,7 +51,7 @@ const KIDS_AGE =
   /\b(?:age|aged)\s*\d{1,2}\b|\b\d{1,2}\s*(?:-|–|to)\s*\d{1,2}\s*(?:months?|mths?|years?|yrs?|y)\b|\b\d{1,2}\s*(?:months?|mths?)\b|\b\d{1,2}\s*(?:years?|yrs)\b|\b\d{1,2}y\b|\b(?:0-3|3-6|6-9|9-12|12-18|18-24)\s*m(?:onths?)?\b/i;
 
 const CLOTHING =
-  /\b(?:t-?shirts?|tshirts?|tees?|shirts?|blouses?|tops?|jumpers?|knits?|knitwear|cardigans?|sweaters?|sweatshirts?|hoodies?|fleeces?|gilets?|jackets?|coats?|overcoats?|blazers?|dresses?|skirts?|jeans|trousers|pants|shorts|joggers?|leggings?|trainers?|shoes|boots|bags?|wax)\b/i;
+  /\b(?:t-?shirts?|tshirts?|tees?|shirts?|blouses?|tops?|polos?|jumpers?|knits?|knitwear|cardigans?|sweaters?|sweatshirts?|hoodies?|fleeces?|gilets?|jackets?|coats?|overcoats?|blazers?|dress(?:es)?|skirts?|jeans?|trousers?|pants|shorts|joggers?|leggings|trainers?|sneakers?|shoes?|boots?|bags?|trench(?:es)?|parkas?|anoraks?|wax)\b/i;
 
 const BRAND_NEW_PHRASE =
   /\b(?:bnwt|bnib|bnwob|nwot|nwt)\b|\bbrand[\s-]*new\b|\bnew\s+with\s+tags?\b|\b(?:still\s+tagged|tags?\s+attached)\b|\b(?:unworn|never\s+worn|never\s+been\s+worn|unused)\b/i;
@@ -248,6 +248,15 @@ function trimOutliers(sorted: number[]): { kept: number[]; removed: number } {
   return { kept, removed: sorted.length - kept.length };
 }
 
+/** Active asking prices sit above completed sales. 15% is the charity-floor adjustment. */
+export const ASKING_TO_SOLD_RATE = 0.85;
+
+/** Whole pounds, at least £1, for a positive asking price. */
+export function estimatedSoldGbp(askingGbp: number): number {
+  if (!Number.isFinite(askingGbp) || askingGbp <= 0) return 0;
+  return Math.max(1, Math.round(askingGbp * ASKING_TO_SOLD_RATE));
+}
+
 export function summariseAskingPrices(prices: number[]): AskingPriceSummary {
   const valid = prices
     .filter((price) => Number.isFinite(price) && price >= MIN_PRICE_GBP && price <= MAX_PRICE_GBP)
@@ -289,9 +298,12 @@ export function charityPriceNote(input: {
   const condition = wantsNew ? "brand-new " : "pre-owned ";
   const audience = !clothing ? "" : wantsKids ? "kids' " : "adult ";
   const summary = input.summary;
+  const sold = soldFigures(summary, !wantsNew);
   const core = summary.medianGbp == null || summary.count === 0
     ? `No ${condition}${audience}eBay active asking prices matched on EBAY_GB.`
-    : `Median of ${summary.count} ${condition}${audience}eBay active asking prices on EBAY_GB, middle half £${summary.lowGbp}–£${summary.highGbp}.`;
+    : sold.applied
+      ? `Estimated sold price £${sold.median} from ${summary.count} ${condition}${audience}eBay listings, middle half £${sold.low}–£${sold.high}. About 15% below live eBay UK pre-owned asking prices (asking median £${summary.medianGbp}, middle half £${summary.lowGbp}–£${summary.highGbp}). Not eBay sold history.`
+      : `Median of ${summary.count} ${condition}${audience}eBay active asking prices on EBAY_GB, middle half £${summary.lowGbp}–£${summary.highGbp}. These are asking prices, not an estimated sold price.`;
   const checked = input.scanned > 0
     ? ` Checked ${input.scanned} active listings (up to ${CHARITY_SAMPLE_TARGET} kept).`
     : "";
@@ -311,7 +323,23 @@ export function charityPriceNote(input: {
   const sandbox = input.mode === "sandbox"
     ? " Live Browse stays off unless EBAY_ENV=production and EBAY_ALLOW_PRODUCTION=true."
     : "";
-  return `${core}${checked}${filterText ? ` ${filterText}` : ""} Not sold prices.${sandbox}`;
+  const closing = sold.applied ? "" : " Not sold prices.";
+  return `${core}${checked}${filterText ? ` ${filterText}` : ""}${closing}${sandbox}`;
+}
+
+function soldFigures(summary: AskingPriceSummary, preOwned: boolean): {
+  applied: boolean;
+  median: number | null;
+  low: number | null;
+  high: number | null;
+} {
+  if (!preOwned || summary.medianGbp == null) {
+    return { applied: false, median: summary.medianGbp, low: summary.lowGbp, high: summary.highGbp };
+  }
+  let low = summary.lowGbp == null ? null : estimatedSoldGbp(summary.lowGbp);
+  let high = summary.highGbp == null ? null : estimatedSoldGbp(summary.highGbp);
+  if (low != null && high != null && low > high) high = low;
+  return { applied: true, median: estimatedSoldGbp(summary.medianGbp), low, high };
 }
 
 export function quoteCharityBrowse(input: {
@@ -323,16 +351,27 @@ export function quoteCharityBrowse(input: {
   median_gbp: number | null;
   low_gbp: number | null;
   high_gbp: number | null;
+  active_asking_median_gbp: number | null;
+  active_asking_low_gbp: number | null;
+  active_asking_high_gbp: number | null;
+  estimated_sold: boolean;
+  asking_to_sold_rate: number | null;
   count: number;
   scanned: number;
   outliers_removed: number;
   note: string;
 } {
   const summary = summariseAskingPrices(input.listings.map((listing) => listing.price));
+  const sold = soldFigures(summary, !queryAsksForNew(input.query));
   return {
-    median_gbp: summary.medianGbp,
-    low_gbp: summary.lowGbp,
-    high_gbp: summary.highGbp,
+    median_gbp: sold.median,
+    low_gbp: sold.low,
+    high_gbp: sold.high,
+    active_asking_median_gbp: summary.medianGbp,
+    active_asking_low_gbp: summary.lowGbp,
+    active_asking_high_gbp: summary.highGbp,
+    estimated_sold: sold.applied,
+    asking_to_sold_rate: sold.applied ? ASKING_TO_SOLD_RATE : null,
     count: summary.count,
     scanned: input.scanned,
     outliers_removed: summary.outliersRemoved,

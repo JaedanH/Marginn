@@ -72,6 +72,8 @@ export function quotePrice(input: {
   ebayActiveMedianGbp: number | null;
   ebayLowGbp?: number | null;
   ebayHighGbp?: number | null;
+  /** True when the eBay figures are already the 15% asking-to-sold estimate. */
+  ebayEstimatedSold?: boolean;
   ebayCount: number;
   railRatio?: number;
   sendOnlineThresholdGbp?: number;
@@ -119,9 +121,11 @@ export function quotePrice(input: {
   const askingLowGbp = origin === 'ebay-active' && typeof input.ebayLowGbp === 'number' ? input.ebayLowGbp : null;
   const askingHighGbp = origin === 'ebay-active' && typeof input.ebayHighGbp === 'number' ? input.ebayHighGbp : null;
   const range = askingLowGbp != null && askingHighGbp != null ? `, middle half £${askingLowGbp}–£${askingHighGbp}` : '';
-  const sourceLine = origin === 'ebay-active'
-    ? `Online figure is the median of ${input.ebayCount} eBay active asking prices (Browse API)${range}, not sold prices.`
-    : 'This online figure is the seed table, not a sold listing.';
+  const sourceLine = origin !== 'ebay-active'
+    ? 'This online figure is the seed table, not a sold listing.'
+    : input.ebayEstimatedSold
+      ? `Estimated sold price${range}. About 15% below live eBay UK pre-owned asking prices. Not eBay sold history.`
+      : `Online figure is the median of ${input.ebayCount} eBay active asking prices (Browse API)${range}. These are asking prices, not an estimated sold price.`;
   const choice = sendOnline ? 'The shop chooses whether to list it.' : '';
   const label = [brandLine, sourceLine, flagReason, `Rail price is ${Math.round(ratio * 100)}% of the online figure, aimed at about 14 days.`, choice]
     .filter(Boolean)
