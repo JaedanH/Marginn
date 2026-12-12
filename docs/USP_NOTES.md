@@ -2,6 +2,16 @@
 
 How Marginn differs from charity listing tools, and what is actually in this branch. Prices that are not set are not charged. Nothing here was applied to the live database.
 
+## How Marginn differs
+
+Thriftify 1.0 was a whole-shop direct-to-consumer marketplace. It needed paid buyer acquisition because the buyers were not already there. Marginn lists only the high-value pieces a shop chooses, and it syndicates those listings to eBay, where the buyers already are. The shop floor still gets a rail price. The online listing is a separate decision.
+
+Thriftify 2.0, Listing Monster, ListAid, Listopia, and Minimist are back-office tools. Staff pay, then list one item at a time. Marginn is free for the shop. It prices the whole rail at the till, and it connects local resellers to that rail with reserve-and-collect. The online step is the exception, for the flagged item, not the job.
+
+Vinted, Depop, and eBay do not collect from a charity shop floor. Marginn does. A reseller can reserve a piece and pick it up, or buy it and have it posted.
+
+Revenue, when billing is switched on, is Reseller Pro at £3.99 a month plus a commission of 5–8% on a posted sale (default 6%). That commission is a placeholder application fee in this build. It is not collected. Stripe is test mode only. eBay is the sandbox. Shops are not billed.
+
 Competitors in view: ListAid, Minimist, Listing Monster, MicroMkt Vision, Shopfront, Listopia, Thriftify. They charge charities and centre on listing online or pricing on the shop floor. Homevia does reserve-and-collect for charity furniture, not clothing rails.
 
 ## Public browse of in-store stock
@@ -87,3 +97,14 @@ Competitors in view: ListAid, Minimist, Listing Monster, MicroMkt Vision, Shopfr
 **Risks.** A small area average identifies the only shop that priced Barbour. **Mitigation:** the five-shop floor, and no prices in the cross-charity function.
 
 **Status.** Shop page and the aggregate function are built. The area numbers are a stub by design until the threshold is met.
+
+## High-value marketplace
+
+**What it is.** During a scan, an item is flagged when the online estimate is at least the shop’s threshold (default £25) or when a confirmed brand is on the premium list. The shop edits a draft and lists it on Marginn. The same action calls eBay’s Sell API in the sandbox. A buyer can reserve and collect, or buy and post.
+
+**What is built in the browser.** The flag, the editable draft, the practice listing, the Online / high value filter on `/browse`, reserve with a collection code, buy-and-post recorded on the pick-and-post list, postage and the 5–8% commission field (default 6%).
+
+**What is a placeholder.** eBay publish, withdraw, and Fulfillment polling run only when sandbox secrets are set. Without them the listing stays on Marginn and the screen says the shop is not connected. Stripe Checkout is created only with an `sk_test_` key. The application fee is not collected. Stripe Connect onboarding is a scaffold and does not create accounts. Floor photos are not uploaded with the practice listing. Notification subscriptions are not registered.
+
+**Migration.** `20261209140000_high_value_marketplace.sql`, after the earlier charity migrations. Not applied by this change.
+

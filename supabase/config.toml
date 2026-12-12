@@ -27,3 +27,19 @@ verify_jwt = true
 
 [functions.build-whitelist]
 verify_jwt = false
+
+# High-value marketplace. Sandbox and Stripe test only. Not a Vercel setting.
+[functions.ebay-sell]
+verify_jwt = true
+
+[functions.ebay-oauth-callback]
+verify_jwt = false
+
+[functions.ebay-fulfillment-poll]
+verify_jwt = true
+
+[functions.stripe-marketplace-checkout]
+verify_jwt = false
+
+[functions.stripe-connect-scaffold]
+verify_jwt = true

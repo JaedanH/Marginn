@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import CharityShell from './CharityShell';
 import { useCharityWorkspace } from '../../charity/useCharityWorkspace';
 import { addShop, errorText, updateShopListing } from '../../charity/api';
+import { clampCommission } from '../../charity/marketplace';
 import { loadPractice, updatePractice } from '../../charity/practiceStore';
 import { suggestRailRatio } from '../../charity/scan/pricing';
 import { useToast } from '../../context/ToastContext';
@@ -21,7 +22,9 @@ export default function ShopsPage() {
   const [ageDays, setAgeDays] = useState(14);
   const [settingsTown, setSettingsTown] = useState('');
   const [railRatio, setRailRatio] = useState(0.4);
-  const [threshold, setThreshold] = useState(10);
+  const [threshold, setThreshold] = useState(25);
+  const [postage, setPostage] = useState(3.95);
+  const [commissionPct, setCommissionPct] = useState(6);
 
   useEffect(() => {
     if (workspace.mode === 'practice' || workspace.mode === 'offline') {
@@ -36,7 +39,9 @@ export default function ShopsPage() {
         setAgeDays(shop.listingMaxAgeDays);
         setSettingsTown(shop.town);
         setRailRatio(shop.railRatio ?? 0.4);
-        setThreshold(shop.sendOnlineThresholdGbp ?? 10);
+        setThreshold(shop.sendOnlineThresholdGbp ?? 25);
+        setPostage(shop.postageGbp ?? 3.95);
+        setCommissionPct(Math.round((shop.commissionRate ?? 0.06) * 100));
       }
     }
   }, [workspace.mode]);
@@ -51,7 +56,9 @@ export default function ShopsPage() {
     setAgeDays(shop.listing_max_age_days ?? 14);
     setSettingsTown(shop.town ?? '');
     setRailRatio(Number(shop.rail_ratio ?? 0.4));
-    setThreshold(Number(shop.send_online_threshold_gbp ?? 10));
+    setThreshold(Number(shop.send_online_threshold_gbp ?? 25));
+    setPostage(Number(shop.postage_gbp ?? 3.95));
+    setCommissionPct(Math.round(Number(shop.commission_rate ?? 0.06) * 100));
   }, [workspace.mode, workspace.activeShop]);
 
   const shops = workspace.mode === 'remote' ? workspace.shops : practiceShops;
@@ -82,8 +89,14 @@ export default function ShopsPage() {
             publicListing: false,
             listingMaxAgeDays: 14,
             railRatio: 0.4,
-            sendOnlineThresholdGbp: 10,
+            sendOnlineThresholdGbp: 25,
             outcomes: [],
+            depositFlatGbp: 2,
+            holdHours: 24,
+            donorMessagesEnabled: false,
+            donorTemplate: 'Your {item} sold for £{price}. If Gift Aid applies, the claim is 25p per £1. This is not an HMRC submission.',
+            postageGbp: 3.95,
+            commissionRate: 0.06,
           });
         });
         setPracticeShops(next.shops);
@@ -135,6 +148,8 @@ export default function ShopsPage() {
                     listingMaxAgeDays: ageDays,
                     railRatio,
                     sendOnlineThresholdGbp: threshold,
+                    postageGbp: postage,
+                    commissionRate: clampCommission(commissionPct / 100),
                   });
                   await workspace.refresh();
                 } else {
@@ -148,7 +163,9 @@ export default function ShopsPage() {
                     shop.openingHours = hours.trim();
                     shop.listingMaxAgeDays = Math.min(60, Math.max(1, ageDays || 14));
                     shop.railRatio = Math.min(0.85, Math.max(0.15, railRatio || 0.4));
-                    shop.sendOnlineThresholdGbp = Math.max(1, threshold || 10);
+                    shop.sendOnlineThresholdGbp = Math.max(1, threshold || 25);
+                    shop.postageGbp = Math.max(0, postage || 0);
+                    shop.commissionRate = clampCommission(commissionPct / 100);
                   });
                   setPracticeShops(next.shops);
                 }
@@ -203,7 +220,7 @@ export default function ShopsPage() {
             />
           </label>
           <label className="text-sm font-medium">
-            Send online from £
+            High-value threshold £
             <input
               type="number"
               min={1}
@@ -212,6 +229,29 @@ export default function ShopsPage() {
               className="mt-1 w-28 border border-gray-300 rounded-md px-3 py-2"
             />
           </label>
+          <label className="text-sm font-medium">
+            Postage for buy-and-post £
+            <input
+              type="number"
+              min={0}
+              step={0.01}
+              value={postage}
+              onChange={(event) => setPostage(Number(event.target.value))}
+              className="mt-1 w-28 border border-gray-300 rounded-md px-3 py-2"
+            />
+          </label>
+          <label className="text-sm font-medium">
+            Commission % (5–8, not collected)
+            <input
+              type="number"
+              min={5}
+              max={8}
+              value={commissionPct}
+              onChange={(event) => setCommissionPct(Number(event.target.value))}
+              className="mt-1 w-28 border border-gray-300 rounded-md px-3 py-2"
+            />
+          </label>
+          <p className="text-xs text-gray-500">Default 6%. This is a placeholder application fee. Stripe test mode only. Connect onboarding is not live.</p>
           <label className="text-sm font-medium">
             Hide items after (days)
             <input

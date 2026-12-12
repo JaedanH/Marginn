@@ -1,40 +1,43 @@
-export default function HowItWorksSection() {
-  const steps = [
-    {
-      icon: 'ri-camera-line',
-      title: 'Photograph it',
-      description: 'One photo on the shop floor. A volunteer can learn the whole loop in a single shift.',
-    },
-    {
-      icon: 'ri-check-line',
-      title: 'Confirm what it is',
-      description: 'Category, brand, style, and condition. Correct anything that looks wrong before the price is used.',
-    },
-    {
-      icon: 'ri-price-tag-3-line',
-      title: 'Print the ticket and move on',
-      description: 'A rail price for about two weeks, a separate online estimate, and a send-online flag. Print the label, then the next item.',
-    },
-  ];
+import { Camera, Store, Tag } from 'lucide-react';
 
+const steps = [
+  {
+    icon: Camera,
+    title: 'Price the rail',
+    description: 'Photograph the donation, confirm the label, and print a ticket aimed at selling in about two weeks.',
+  },
+  {
+    icon: Tag,
+    title: 'Send the best online',
+    description: 'Items at the shop’s threshold, or with a confirmed premium brand, get a Send online suggestion. The shop edits the draft and lists it.',
+  },
+  {
+    icon: Store,
+    title: 'Resellers reserve the rest',
+    description: 'Local people reserve a rail piece and collect it, or buy a listed piece and have it posted.',
+  },
+];
+
+export default function HowItWorksSection() {
   return (
-    <section id="how" className="py-20 bg-gray-50">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6">
-        <h2 className="text-3xl font-bold text-center">Built for the rail, not for listing sites</h2>
-        <p className="text-center text-gray-600 mt-3 max-w-2xl mx-auto">
-          Other tools post stock to marketplaces. Marginn is for the person holding the donation, so prices are quicker and more consistent from one volunteer to the next.
+    <section id="how" className="bg-white py-16 sm:py-20">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6">
+        <h2 className="text-center text-3xl font-bold tracking-tight">How it works</h2>
+        <p className="mx-auto mt-3 max-w-2xl text-center text-stone-600">
+          Three steps. The volunteer stays on the shop floor. Buyers already looking on eBay, and people who live nearby, meet the stock there.
         </p>
-        <div className="grid md:grid-cols-3 gap-8 mt-12">
-          {steps.map((step) => (
-            <div key={step.title}>
-              <div className="w-12 h-12 rounded-full text-white flex items-center justify-center mb-4" style={{ backgroundColor: '#1a3d2b' }}>
-                <i className={`${step.icon} text-xl`} />
+        <ol className="mt-10 grid gap-4 md:grid-cols-3">
+          {steps.map((step, index) => (
+            <li key={step.title} className="rounded-card border border-brand-100 bg-paper p-6 shadow-card">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-600 text-white">
+                <step.icon className="h-6 w-6" aria-hidden="true" />
               </div>
-              <h3 className="text-lg font-semibold">{step.title}</h3>
-              <p className="text-gray-600 mt-2 text-sm leading-relaxed">{step.description}</p>
-            </div>
+              <p className="mt-4 text-xs font-semibold uppercase tracking-[0.16em] text-brand-600">Step {index + 1}</p>
+              <h3 className="mt-1 text-lg font-semibold">{step.title}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-stone-600">{step.description}</p>
+            </li>
           ))}
-        </div>
+        </ol>
       </div>
     </section>
   );

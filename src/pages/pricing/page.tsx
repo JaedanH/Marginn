@@ -5,7 +5,7 @@ import { RESELLER_PRO_NOT_BILLABLE, RESELLER_PRO_PERIOD, RESELLER_PRO_PRICE_LABE
 
 export default function PricingPage() {
   return (
-    <div className="min-h-screen flex flex-col bg-white">
+    <div className="flex min-h-screen flex-col bg-paper">
       <Header />
       <main className="flex-1 max-w-3xl mx-auto px-4 py-16">
         <h1 className="text-4xl font-bold">Free for the shop</h1>
@@ -29,7 +29,7 @@ export default function PricingPage() {
 
 function Card({ title, price, text }: { title: string; price: string; text: string }) {
   return (
-    <article className="border border-gray-200 rounded-xl p-5">
+    <article className="rounded-card border border-brand-100 bg-white p-5 shadow-card">
       <h2 className="font-semibold">{title}</h2>
       <p className="text-2xl font-bold mt-1">{price}</p>
       <p className="text-sm text-gray-600 mt-2">{text}</p>

@@ -27,6 +27,9 @@ export interface PracticeShop {
   holdHours: number;
   donorMessagesEnabled: boolean;
   donorTemplate: string;
+  postageGbp: number;
+  /** Commission on an online sale. Stored as a fraction, 0.06 = 6%. Not collected. */
+  commissionRate: number;
 }
 
 export interface PracticeMember {
@@ -62,6 +65,28 @@ export interface PracticeItem {
   createdAt: string;
 }
 
+export interface PracticeMarketplaceListing {
+  id: string;
+  title: string;
+  description: string;
+  priceGbp: number;
+  condition: string;
+  sizeLabel: string;
+  category: string;
+  brand: string;
+  shopName: string;
+  town: string;
+  status: 'listed' | 'reserved' | 'sold' | 'withdrawn';
+  fulfilment: 'none' | 'collect' | 'post';
+  trackingNumber: string;
+  collectionCode: string;
+  /** Sandbox cross-list. Not connected until the shop completes eBay OAuth. */
+  ebayStatus: 'not_connected' | 'sandbox_published';
+  ebayListingId: string;
+  postageGbp: number;
+  createdAt: string;
+}
+
 export interface PracticeReservation {
   id: string;
   itemId: string;
@@ -79,6 +104,7 @@ export interface PracticeState {
   members: PracticeMember[];
   items: PracticeItem[];
   reservations: PracticeReservation[];
+  listings: PracticeMarketplaceListing[];
   activeShopId: string;
   sessionLabel: string;
 }
@@ -97,16 +123,19 @@ function emptyState(): PracticeState {
       publicListing: false,
       listingMaxAgeDays: 14,
       railRatio: 0.4,
-      sendOnlineThresholdGbp: 10,
+      sendOnlineThresholdGbp: 25,
       outcomes: [],
       depositFlatGbp: 2,
       holdHours: 24,
       donorMessagesEnabled: false,
       donorTemplate: 'Your {item} sold for £{price}. If Gift Aid applies, the claim is 25p per £1. This is not an HMRC submission.',
+      postageGbp: 3.95,
+      commissionRate: 0.06,
     }],
     members: [],
     items: [],
     reservations: [],
+    listings: [],
     activeShopId: shopId,
     sessionLabel: 'This bag',
   };
@@ -125,12 +154,14 @@ export function loadPractice(): PracticeState {
       publicListing: false,
       listingMaxAgeDays: 14,
       railRatio: 0.4,
-      sendOnlineThresholdGbp: 10,
+      sendOnlineThresholdGbp: 25,
       outcomes: [],
       depositFlatGbp: 2,
       holdHours: 24,
       donorMessagesEnabled: false,
       donorTemplate: 'Your {item} sold for £{price}. If Gift Aid applies, the claim is 25p per £1. This is not an HMRC submission.',
+      postageGbp: 3.95,
+      commissionRate: 0.06,
       ...shop,
     }));
     parsed.items = (parsed.items ?? []).map((item) => ({
@@ -143,6 +174,7 @@ export function loadPractice(): PracticeState {
       ...item,
     }));
     parsed.reservations = parsed.reservations ?? [];
+    parsed.listings = parsed.listings ?? [];
     return parsed;
   } catch {
     return emptyState();

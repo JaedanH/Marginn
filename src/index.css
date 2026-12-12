@@ -2,6 +2,79 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #f6f4f0;
+    color: #1c1917;
+    font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px #f6f4f0, 0 0 0 4px #1a3d2b;
+  }
+}
+
+@layer components {
+  .field-input {
+    @apply mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-3.5 text-base text-stone-900 shadow-sm;
+  }
+
+  .btn-primary {
+    display: inline-flex;
+    min-height: 3rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.75rem;
+    background-color: #1a3d2b;
+    padding-left: 1.25rem;
+    padding-right: 1.25rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 600;
+    color: #fff;
+    transition: background-color 150ms ease;
+  }
+
+  .btn-primary:hover {
+    background-color: #2d5a40;
+  }
+
+  .btn-primary:disabled {
+    opacity: 0.4;
+  }
+
+  .btn-secondary {
+    display: inline-flex;
+    min-height: 3rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.75rem;
+    border: 1px solid #1a3d2b;
+    background-color: #fff;
+    padding-left: 1.25rem;
+    padding-right: 1.25rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    font-weight: 600;
+    color: #1a3d2b;
+    transition: background-color 150ms ease;
+  }
+
+  .btn-secondary:hover {
+    background-color: #e8f2ec;
+  }
+
+  .btn-secondary:disabled {
+    opacity: 0.4;
+  }
+}
+
 @media print {
   body * {
     visibility: hidden;
