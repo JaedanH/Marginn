@@ -1,16 +1,28 @@
 /**
  * Public catalogue lookup for shop-floor barcodes.
- * Open Library, Google Books, MusicBrainz, and Cover Art Archive only.
+ * Open Library, Google Books, MusicBrainz, Cover Art Archive,
+ * and an optional eBay Browse GTIN lookup (official API, injected by the edge function).
  * No page scraping. The edge function sends MARGINN_CATALOGUE_USER_AGENT;
  * the browser cannot set User-Agent, so it calls this without one.
  */
+import { gtinSearchForms, gtinsMatch, isPlaceholderGtin } from "./gtinMatch.ts";
+import type { EbayGtinHit } from "./ebayGtinLookup.ts";
+
+export type CatalogueFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+export interface CatalogueLookupOptions {
+  userAgent?: string;
+  fetchImpl?: CatalogueFetch;
+  /** Official GTIN fallback for games, DVDs, and other non-book barcodes. */
+  ebayGtin?: (gtin: string) => Promise<EbayGtinHit | null>;
+}
 
 export const MARGINN_CATALOGUE_USER_AGENT = "Marginn/1.0 ( https://marginn.co.uk )";
 
 export type BarcodeKind = "isbn-10" | "isbn-13" | "ean-13" | "upc-a";
 export type MediaFormat = "book" | "vinyl" | "cd" | "dvd" | "game" | "unknown";
 export type MediaBinding = "hardback" | "paperback" | null;
-export type CatalogueSource = "open-library" | "google-books" | "musicbrainz" | "barcode-only";
+export type CatalogueSource = "open-library" | "google-books" | "musicbrainz" | "ebay-browse" | "barcode-only";
 export type MediaCategory = "book" | "vinyl" | "cd" | "dvd" | "game" | "other";
 
 export interface SampleBarcode {
@@ -98,16 +110,27 @@ export function parseBarcode(raw: string): ParsedBarcode {
 
 export async function lookupCatalogue(
   parsed: Extract<ParsedBarcode, { ok: true }>,
-  options?: { userAgent?: string },
+  options?: CatalogueLookupOptions,
 ): Promise<MediaRecord> {
   const headers = acceptHeaders(options?.userAgent);
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  if (isPlaceholderGtin(parsed.code)) return barcodeOnly(parsed, false, true);
   if (parsed.isbn13) {
-    const book = await lookupBook(parsed, headers);
+    const book = await lookupBook(parsed, headers, fetchImpl);
     if (book) return book;
   }
-  const music = await lookupMusic(parsed, headers);
+  const ebayPromise = options?.ebayGtin
+    ? options.ebayGtin(parsed.code).catch(() => null)
+    : null;
+  const music = await lookupMusic(parsed, headers, fetchImpl);
   if (music) return music;
-  return barcodeOnly(parsed);
+  if (ebayPromise) {
+    const hit = await ebayPromise;
+    if (hit && gtinsMatch(parsed.code, hit.matchedGtin) && (hit.productTitle || hit.title)) {
+      return recordFromEbayHit(parsed, hit);
+    }
+  }
+  return barcodeOnly(parsed, ebayPromise != null);
 }
 
 function isbn10Valid(code: string): boolean {
@@ -148,11 +171,15 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function fetchJson(url: string, headers: Record<string, string>): Promise<{ ok: true; body: unknown } | { ok: false; status: number }> {
+async function fetchJson(
+  url: string,
+  headers: Record<string, string>,
+  fetchImpl: CatalogueFetch,
+): Promise<{ ok: true; body: unknown } | { ok: false; status: number }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    const response = await fetch(url, { headers, signal: controller.signal });
+    const response = await fetchImpl(url, { headers, signal: controller.signal });
     if (!response.ok) return { ok: false, status: response.status };
     return { ok: true, body: await response.json() };
   } catch {
@@ -162,12 +189,17 @@ async function fetchJson(url: string, headers: Record<string, string>): Promise<
   }
 }
 
-async function fetchJsonSoft(url: string, headers: Record<string, string>, retry: boolean): Promise<unknown | null> {
-  const first = await fetchJson(url, headers);
+async function fetchJsonSoft(
+  url: string,
+  headers: Record<string, string>,
+  retry: boolean,
+  fetchImpl: CatalogueFetch,
+): Promise<unknown | null> {
+  const first = await fetchJson(url, headers, fetchImpl);
   if (first.ok) return first.body;
   if (!retry || (first.status !== 0 && first.status < 500)) return null;
   await delay(1100);
-  const second = await fetchJson(url, headers);
+  const second = await fetchJson(url, headers, fetchImpl);
   return second.ok ? second.body : null;
 }
 
@@ -226,19 +258,20 @@ function httpsUrl(url: string): string {
 async function lookupBook(
   parsed: Extract<ParsedBarcode, { ok: true }>,
   headers: Record<string, string>,
+  fetchImpl: CatalogueFetch,
 ): Promise<MediaRecord | null> {
   const isbn13 = parsed.isbn13;
   if (!isbn13) return null;
   const [editionRaw, booksRaw] = await Promise.all([
-    fetchJsonSoft(`https://openlibrary.org/isbn/${isbn13}.json`, headers, false),
-    fetchJsonSoft(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn13}&format=json&jscmd=data`, headers, false),
+    fetchJsonSoft(`https://openlibrary.org/isbn/${isbn13}.json`, headers, false, fetchImpl),
+    fetchJsonSoft(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn13}&format=json&jscmd=data`, headers, false, fetchImpl),
   ]);
   const edition = asRecord(editionRaw);
   const booksRoot = asRecord(booksRaw);
   const books = booksRoot ? asRecord(booksRoot[`ISBN:${isbn13}`]) : null;
   const title = stringField(edition, "title") || stringField(books, "title");
   if (!title) {
-    const google = await lookupGoogle(isbn13, headers);
+    const google = await lookupGoogle(isbn13, headers, fetchImpl);
     if (!google) return null;
     return bookRecord(parsed, google);
   }
@@ -272,6 +305,7 @@ function coverFromBooks(books: Record<string, unknown> | null): string | null {
 async function lookupGoogle(
   isbn13: string,
   headers: Record<string, string>,
+  fetchImpl: CatalogueFetch,
 ): Promise<{
   title: string;
   creator: string;
@@ -282,7 +316,7 @@ async function lookupGoogle(
   source: "google-books";
   sourceNote: string;
 } | null> {
-  const raw = await fetchJsonSoft(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn13}`, headers, false);
+  const raw = await fetchJsonSoft(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn13}`, headers, false, fetchImpl);
   const root = asRecord(raw);
   const items = root?.items;
   if (!Array.isArray(items) || items.length === 0) return null;
@@ -339,50 +373,105 @@ function bookRecord(
   };
 }
 
+function releaseBarcodes(record: Record<string, unknown> | null): string[] {
+  if (!record) return [];
+  const value = record.barcode;
+  if (typeof value === "string" && value.trim()) return [value.trim()];
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+}
+
+function barcodesMatchScanned(scanned: string, barcodes: string[]): boolean {
+  if (isPlaceholderGtin(scanned)) return false;
+  return barcodes.some((barcode) => gtinsMatch(scanned, barcode) && !isPlaceholderGtin(barcode));
+}
+
 async function lookupMusic(
   parsed: Extract<ParsedBarcode, { ok: true }>,
   headers: Record<string, string>,
+  fetchImpl: CatalogueFetch,
 ): Promise<MediaRecord | null> {
-  const query = encodeURIComponent(`barcode:${parsed.code}`);
-  const searchRaw = await fetchJsonSoft(`https://musicbrainz.org/ws/2/release/?query=${query}&fmt=json`, headers, true);
+  for (const form of gtinSearchForms(parsed.code)) {
+    const record = await lookupMusicForm(parsed, form, headers, fetchImpl);
+    if (record) return record;
+  }
+  return null;
+}
+
+async function lookupMusicForm(
+  parsed: Extract<ParsedBarcode, { ok: true }>,
+  form: string,
+  headers: Record<string, string>,
+  fetchImpl: CatalogueFetch,
+): Promise<MediaRecord | null> {
+  const query = encodeURIComponent(`barcode:${form}`);
+  const searchRaw = await fetchJsonSoft(
+    `https://musicbrainz.org/ws/2/release/?query=${query}&fmt=json&limit=25`,
+    headers,
+    true,
+    fetchImpl,
+  );
   const search = asRecord(searchRaw);
   const releases = search?.releases;
   if (!Array.isArray(releases) || releases.length === 0) return null;
-  const first = asRecord(releases[0]);
-  if (!first) return null;
-  const releaseId = stringField(first, "id");
-  if (!releaseId) return null;
-  const detailRaw = await fetchJsonSoft(
-    `https://musicbrainz.org/ws/2/release/${releaseId}?inc=media+artist-credits+labels+release-groups&fmt=json`,
-    headers,
-    true,
-  );
-  const detail = asRecord(detailRaw) ?? first;
-  const title = stringField(detail, "title") || stringField(first, "title");
+  let detailBudget = 3;
+  for (const entry of releases) {
+    const release = asRecord(entry);
+    if (!release) continue;
+    const releaseId = stringField(release, "id");
+    if (!releaseId) continue;
+    const listed = releaseBarcodes(release);
+    if (listed.length > 0 && !barcodesMatchScanned(parsed.code, listed)) continue;
+    if (listed.length === 0 && detailBudget <= 0) continue;
+    if (listed.length === 0) detailBudget -= 1;
+    const detailRaw = await fetchJsonSoft(
+      `https://musicbrainz.org/ws/2/release/${releaseId}?inc=media+artist-credits+labels+release-groups&fmt=json`,
+      headers,
+      true,
+      fetchImpl,
+    );
+    const detail = asRecord(detailRaw);
+    const detailCodes = releaseBarcodes(detail);
+    if (detailCodes.length > 0 && !barcodesMatchScanned(parsed.code, detailCodes)) continue;
+    if (detailCodes.length === 0 && listed.length === 0) continue;
+    const source = detail ?? release;
+    const record = musicRecord(parsed, source, release);
+    if (!record) continue;
+    record.coverUrl = await coverArt(releaseId, headers, fetchImpl);
+    return record;
+  }
+  return null;
+}
+
+function musicRecord(
+  parsed: Extract<ParsedBarcode, { ok: true }>,
+  detail: Record<string, unknown>,
+  searchHit: Record<string, unknown>,
+): MediaRecord | null {
+  const title = stringField(detail, "title") || stringField(searchHit, "title");
   if (!title) return null;
   const formats = Array.isArray(detail.media)
     ? detail.media
       .map((entry) => stringField(asRecord(entry), "format"))
       .filter(Boolean)
     : [];
-  const packaging = stringField(detail, "packaging") || stringField(first, "packaging");
+  const packaging = stringField(detail, "packaging") || stringField(searchHit, "packaging");
   const detected = formatFromRelease(formats, packaging);
-  const creator = creditNames(detail["artist-credit"]) || creditNames(first?.["artist-credit"]);
+  const creator = creditNames(detail["artist-credit"]) || creditNames(searchHit["artist-credit"]);
   const collectible = isCollectible(title, `${detected.formatLabel} ${packaging}`);
-  const coverUrl = await coverArt(releaseId, headers);
   return {
     code: parsed.code,
     codeKind: parsed.kind,
     isbn13: parsed.isbn13,
     title,
     creator,
-    publisher: labelName(detail["label-info"]),
-    year: yearOf(detail.date ?? first?.date),
+    publisher: labelName(detail["label-info"]) || labelName(searchHit["label-info"]),
+    year: yearOf(detail.date ?? searchHit.date),
     format: detected.format,
     formatLabel: detected.formatLabel,
     binding: null,
     category: detected.format === "unknown" ? "other" : detected.format,
-    coverUrl,
+    coverUrl: null,
     source: "musicbrainz",
     sourceNote: "MusicBrainz public API and Cover Art Archive. Not a sold price.",
     collectible,
@@ -420,8 +509,8 @@ function labelName(value: unknown): string {
   return label && typeof label.name === "string" ? label.name.trim() : "";
 }
 
-async function coverArt(releaseId: string, headers: Record<string, string>): Promise<string | null> {
-  const raw = await fetchJsonSoft(`https://coverartarchive.org/release/${releaseId}`, headers, false);
+async function coverArt(releaseId: string, headers: Record<string, string>, fetchImpl: CatalogueFetch): Promise<string | null> {
+  const raw = await fetchJsonSoft(`https://coverartarchive.org/release/${releaseId}`, headers, false, fetchImpl);
   const root = asRecord(raw);
   const images = root?.images;
   if (!Array.isArray(images) || images.length === 0) return null;
@@ -435,9 +524,18 @@ async function coverArt(releaseId: string, headers: Record<string, string>): Pro
   return url ? httpsUrl(url) : null;
 }
 
-function barcodeOnly(parsed: Extract<ParsedBarcode, { ok: true }>): MediaRecord {
+function barcodeOnly(
+  parsed: Extract<ParsedBarcode, { ok: true }>,
+  gtinAttempted = false,
+  placeholder = false,
+): MediaRecord {
   const book = parsed.kind === "isbn-10" || parsed.kind === "isbn-13";
   const formatLabel = book ? "Book" : parsed.kind === "upc-a" ? "UPC-A" : "EAN-13";
+  const unknownNote = placeholder
+    ? "This barcode is a placeholder, not a product code. No catalogue match was used. Prices below are a UK shop-floor seed estimate, not a sold listing."
+    : gtinAttempted
+    ? "No MusicBrainz or eBay Browse GTIN match for this barcode. Format is not confirmed. Prices below are a UK shop-floor seed estimate, not a sold listing."
+    : "No MusicBrainz match for this barcode. Format is not confirmed. Prices below are a UK shop-floor seed estimate, not a sold listing.";
   return {
     code: parsed.code,
     codeKind: parsed.kind,
@@ -454,7 +552,89 @@ function barcodeOnly(parsed: Extract<ParsedBarcode, { ok: true }>): MediaRecord 
     source: "barcode-only",
     sourceNote: book
       ? "No Open Library or Google Books match for this ISBN. Prices below are a UK shop-floor seed estimate, not a sold listing."
-      : "No MusicBrainz match for this barcode. Format is not confirmed. Prices below are a UK shop-floor seed estimate, not a sold listing.",
+      : unknownNote,
     collectible: false,
+  };
+}
+
+function aspectText(hit: EbayGtinHit, name: RegExp): string {
+  return hit.aspects.find((aspect) => name.test(aspect.name))?.value ?? "";
+}
+
+function formatFromEbay(hit: EbayGtinHit): { format: MediaFormat; formatLabel: string; category: MediaCategory } {
+  const structured = `${hit.categoryNames.join(" ")} ${hit.aspects.map((aspect) => `${aspect.name} ${aspect.value}`).join(" ")}`;
+  const titles = `${hit.productTitle} ${hit.title}`;
+  const formatAspect = aspectText(hit, /^(format|type|media)$/i);
+  const platform = aspectText(hit, /^platform$/i);
+  const specific = `${formatAspect} ${titles}`;
+  const categoryBlob = hit.categoryNames.join(" ");
+  const game = /\bvideo games?\b/i.test(structured)
+    || /\b(nintendo|playstation|xbox|game boy|gamecube)\b/i.test(structured)
+    || (/\bplatform\b/i.test(structured) && /\b(switch|playstation|xbox|nintendo|pc|ps[1-5])\b/i.test(structured))
+    || /\b(nintendo switch|playstation \d|xbox (?:one|series|360))\b/i.test(titles);
+  if (game) {
+    return { format: "game", formatLabel: platform || "Video game", category: "game" };
+  }
+  const saysBluRay = /blu-ray|blu ray|4k ultra hd/i.test(specific)
+    || (/blu-ray|blu ray/i.test(categoryBlob) && !/\bdvd/i.test(categoryBlob));
+  if (saysBluRay) return { format: "dvd", formatLabel: "Blu-ray", category: "dvd" };
+  if (/\bdvd\b/i.test(specific) || /\bdvds?\b|\bfilms?\b|\bmovies?\b/i.test(`${categoryBlob} ${specific}`)) {
+    return { format: "dvd", formatLabel: "DVD", category: "dvd" };
+  }
+  const mediaBlob = `${structured} ${titles}`;
+  if (/\bvinyl\b|\blp\b/i.test(mediaBlob)) return { format: "vinyl", formatLabel: "Vinyl", category: "vinyl" };
+  if (/\bcd\b|compact disc/i.test(mediaBlob)) return { format: "cd", formatLabel: "CD", category: "cd" };
+  return { format: "unknown", formatLabel: "Barcode", category: "other" };
+}
+
+const SELLER_TITLE_NOISE = [
+  /\bbrand\s+new\b/gi,
+  /\bnew\s*(?:&|and)\s*sealed\b/gi,
+  /\bpre[-\s]?owned\b/gi,
+  /\bcartridge\s+only\b/gi,
+  /\bfully\s+working\b/gi,
+  /\bfast\s+free\s+post(?:age)?\b/gi,
+  /\bvery\s+good\s+condition\b/gi,
+  /\bvg\s*\+/gi,
+];
+
+/** Strip seller condition and postage noise when the catalogue title is missing. */
+export function cleanSellerTitle(title: string): string {
+  let text = title;
+  for (const pattern of SELLER_TITLE_NOISE) text = text.replace(pattern, " ");
+  text = text
+    .replace(/\s+[|•]+\s+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([.,])/g, "$1")
+    .replace(/^[.\-|,\s]+|[.\-|,\s]+$/g, "")
+    .trim();
+  return text || title.trim();
+}
+
+function recordFromEbayHit(
+  parsed: Extract<ParsedBarcode, { ok: true }>,
+  hit: EbayGtinHit,
+): MediaRecord {
+  const detected = formatFromEbay(hit);
+  const title = (hit.productTitle.trim() || cleanSellerTitle(hit.title)).trim();
+  const formatLabel = detected.formatLabel === "Barcode"
+    ? barcodeKindLabel(parsed.kind)
+    : detected.formatLabel;
+  return {
+    code: parsed.code,
+    codeKind: parsed.kind,
+    isbn13: parsed.isbn13,
+    title,
+    creator: hit.creator,
+    publisher: hit.publisher,
+    year: hit.year,
+    format: detected.format,
+    formatLabel,
+    binding: null,
+    category: detected.category,
+    coverUrl: hit.imageUrl,
+    source: "ebay-browse",
+    sourceNote: "eBay Browse GTIN match on EBAY_GB. Identification only, not a sold price.",
+    collectible: isCollectible(title, formatLabel),
   };
 }

@@ -26,7 +26,8 @@ async function lookupFromEdge(code: string): Promise<MediaRecord | null> {
       method: 'POST',
       headers,
       body: JSON.stringify({ code }),
-      signal: AbortSignal.timeout(3000),
+      // Games and DVDs wait on MusicBrainz, then an eBay Browse GTIN lookup.
+      signal: AbortSignal.timeout(15000),
     });
     if (response.status === 400) {
       const body = await response.json().catch(() => null) as { error?: string } | null;

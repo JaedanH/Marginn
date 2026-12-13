@@ -21,6 +21,8 @@ export interface MediaQuote {
   onlineReason: OnlineReason | null;
   onlineValueSource: Extract<OnlineValueSource, 'live' | 'estimate'>;
   estimate: boolean;
+  askingLowGbp: number | null;
+  askingHighGbp: number | null;
 }
 
 export interface MediaRailDraft {
@@ -78,6 +80,9 @@ export function quoteMedia(input: {
   record: MediaRecord;
   condition: ShopCondition;
   ebayActiveMedianGbp: number | null;
+  ebayLowGbp?: number | null;
+  ebayHighGbp?: number | null;
+  ebayEstimatedSold?: boolean;
   ebayCount: number;
   railRatio?: number;
   sendOnlineThresholdGbp?: number;
@@ -107,9 +112,14 @@ export function quoteMedia(input: {
     : signals.length > 0 && !(above && signals.length === 0)
       ? `High-value flag: ${signals.join(', ')}.`
       : `High-value flag: the figure is at least £${threshold}.`;
-  const sourceLine = origin === 'ebay-active'
-    ? `Online resale is the median of ${input.ebayCount} eBay active asking prices, not sold prices.`
-    : 'Estimated online resale. This is a UK shop-floor seed estimate, not a sold listing and not a live eBay price.';
+  const askingLowGbp = origin === 'ebay-active' && typeof input.ebayLowGbp === 'number' ? input.ebayLowGbp : null;
+  const askingHighGbp = origin === 'ebay-active' && typeof input.ebayHighGbp === 'number' ? input.ebayHighGbp : null;
+  const range = askingLowGbp != null && askingHighGbp != null ? `, middle half £${askingLowGbp}–£${askingHighGbp}` : '';
+  const sourceLine = origin !== 'ebay-active'
+    ? 'Estimated online resale. This is a UK shop-floor seed estimate, not a sold listing and not a live eBay price.'
+    : input.ebayEstimatedSold
+      ? `Estimated sold price${range}. About 15% below live eBay UK pre-owned asking prices. Not eBay sold history.`
+      : `Online resale is the median of ${input.ebayCount} eBay active asking prices${range}. These are asking prices, not an estimated sold price.`;
   const floorLine = `Shop-floor price is ${Math.round(ratio * 100)}% of that figure, aimed at about 14 days.`;
   const choice = sendOnline
     ? 'The shop decides. Nothing is listed until you use the form.'
@@ -132,6 +142,8 @@ export function quoteMedia(input: {
     onlineReason,
     onlineValueSource: origin === 'ebay-active' ? 'live' : 'estimate',
     estimate: origin === 'seed',
+    askingLowGbp,
+    askingHighGbp,
   };
 }
 
