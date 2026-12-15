@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import BrandCheckPrompt from '../../../components/feature/BrandCheckPrompt';
 import FlipScoreMeter from './FlipScoreMeter';
 import ForensicAuthBanner from './ForensicAuthBanner';
 import type { ForensicAuthentication } from '../../../lib/forensicAuthentication';
@@ -43,6 +44,8 @@ interface ScanResultCardProps {
   imageUrl: string;
   brand: string;
   productLine?: string;
+  brandNeedsCheck?: boolean;
+  brandConfidence?: number | null;
   condition: string;
   verdict: 'BUY' | 'MAYBE' | 'SKIP';
   resaleValue: number;
@@ -204,6 +207,8 @@ export default function ScanResultCard({
   imageUrl,
   brand,
   productLine,
+  brandNeedsCheck = false,
+  brandConfidence = null,
   condition,
   verdict,
   resaleValue,
@@ -477,6 +482,13 @@ export default function ScanResultCard({
               )}
             </div>
             {productLine && <p className="text-sm font-medium text-gray-700 mt-0.5 leading-snug">{productLine}</p>}
+            {brandNeedsCheck && brand.trim() && brand.toLowerCase() !== 'unknown brand' && (
+              <BrandCheckPrompt
+                brand={brand.trim()}
+                confidence={brandConfidence}
+                detail="This price search did not use that brand. Correct it and scan again before you rely on the figure. No price was taken from the brand guess."
+              />
+            )}
             <p className="text-sm text-gray-400 mt-0.5">{condition}</p>
             {sizeLabel?.trim() ? (
               <p className="text-xs font-semibold text-gray-600 mt-1">Size on tag: {sizeLabel.trim()}</p>

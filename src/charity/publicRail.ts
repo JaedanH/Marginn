@@ -89,8 +89,12 @@ function practiceToRow(item: PracticeItem, shop: PracticeShop): BrowseRow | null
   if (!shop.publicListing) return null;
   if (item.hiddenFromPublic || item.soldAt) return null;
   if (item.suggestedPriceGbp == null || item.priceSource !== 'shop_band') return null;
-  const held = loadPractice().reservations.some((hold) =>
-    hold.itemId === item.id && hold.status === 'held' && new Date(hold.reservedUntil).getTime() > Date.now(),
+  const reservations = loadPractice().reservations.filter((hold) => hold.itemId === item.id);
+  if (reservations.some((hold) => hold.status === 'sold_online_deposit_retained' || hold.status === 'sold_in_store' || hold.status === 'collected')) {
+    return null;
+  }
+  const held = reservations.some((hold) =>
+    hold.status === 'reserved_grace' && hold.reservedUntil != null && new Date(hold.reservedUntil).getTime() > Date.now(),
   );
   const ageDays = shop.listingMaxAgeDays || 14;
   const ageMs = Date.now() - new Date(item.createdAt).getTime();
@@ -165,7 +169,7 @@ export async function loadPublicRail(filters: RailFilters): Promise<{
   });
 
   if (!error && Array.isArray(data)) {
-    const remote = (data as BrowseRow[]).map((row) => fromRow(row, false)).filter(matches);
+    const remote = (data as BrowseRow[]).map((row) => fromRow(row, false)).filter((item) => matches(item, filters));
     if (remote.length > 0) return { items: remote, source: 'shop' };
   }
 

@@ -42,7 +42,7 @@
     "dev": "vite",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.scan.json --noEmit",
-    "test": "node --experimental-strip-types --test tests/"
+    "test": "node --experimental-strip-types --test tests/*.ts"
   },
   "type": "module",
   "version": "0.0.0"

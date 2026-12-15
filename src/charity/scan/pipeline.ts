@@ -34,7 +34,9 @@ export async function identifyPhotos(
       : 'No words were read from the photos.',
     parsed.brand
       ? `Brand “${parsed.brand}” is in that text as its own word.`
-      : 'No brand was filled in. Confirm it or leave it unknown.',
+      : parsed.brandGuess
+        ? `Brand guess “${parsed.brandGuess}” is ${Math.round(parsed.brandGuessConfidence * 100)}% confident. Check it before trusting the price. It is not in the price search yet.`
+        : 'No brand was filled in. Confirm it or leave it unknown.',
   ];
 
   if (options.clip && front) {
@@ -63,12 +65,17 @@ export async function identifyPhotos(
   return {
     engine: categorySource === 'clip-vit-base-patch32' ? 'tesseract+clip' : 'tesseract',
     category: { value: category, confidence: categoryConfidence, source: categorySource },
-    brand: { value: parsed.brand, confidence: parsed.brandConfidence, source: 'tesseract-lexicon' },
+    brand: {
+      value: parsed.brand || parsed.brandGuess,
+      confidence: parsed.brand ? parsed.brandConfidence : parsed.brandGuessConfidence,
+      source: 'tesseract-lexicon',
+    },
     colour: { value: '', confidence: 0.1, source: 'unset' },
     material: { value: parsed.material, confidence: parsed.materialConfidence, source: 'tesseract' },
     sizeLabel: { value: parsed.sizeLabel, confidence: parsed.sizeConfidence, source: 'tesseract' },
     condition: { value: null, confidence: 0.1, source: 'staff' },
     style: { value: '', confidence: 0.1, source: 'unset' },
+    productLine: parsed.productLine,
     rawOcr: parsed.rawText,
     note: notes.join(' '),
   };

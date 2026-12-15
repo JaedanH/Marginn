@@ -1,6 +1,7 @@
 import { supabase } from '../supabaseClient';
 import type { ShopCategory, ShopCondition } from './pricingGuide';
 import type { OnlineReason, OnlineValueSource, PriceSource } from './priceAdvice';
+import type { ReserveRules } from './reserveRules';
 import type { IdentificationSource } from './identifyItem';
 
 export interface CharityOrganisation {
@@ -344,6 +345,42 @@ export async function updateShopListing(input: {
     })
     .eq('id', input.shopId);
   if (error) throw error;
+}
+
+export async function loadReserveSettings(shopId: string): Promise<ReserveRules | null> {
+  const { data, error } = await supabase
+    .from('charity_shops')
+    .select('hold_deposit_percent, grace_window_hours, max_concurrent_reserves')
+    .eq('id', shopId)
+    .maybeSingle();
+  if (error || !data) return null;
+  const row = data as {
+    hold_deposit_percent: number | null;
+    grace_window_hours: number | null;
+    max_concurrent_reserves: number | null;
+  };
+  return {
+    holdDepositPercent: row.hold_deposit_percent,
+    graceWindowHours: row.grace_window_hours,
+    maxConcurrentReserves: row.max_concurrent_reserves,
+  };
+}
+
+export async function saveReserveSettings(shopId: string, rules: ReserveRules): Promise<void> {
+  const { error } = await supabase
+    .from('charity_shops')
+    .update({
+      hold_deposit_percent: rules.holdDepositPercent,
+      grace_window_hours: rules.graceWindowHours,
+      max_concurrent_reserves: rules.maxConcurrentReserves,
+    })
+    .eq('id', shopId);
+  if (error) {
+    if (/hold_deposit_percent|grace_window_hours|max_concurrent_reserves|schema cache/i.test(error.message)) {
+      throw new Error('The reserve columns are not on the live database yet. Apply supabase/migrations/20261215160000_reserve_shop_controls.sql when you are ready. Nothing was changed on the live project.');
+    }
+    throw error;
+  }
 }
 
 export async function setItemRailState(id: string, patch: { hidden?: boolean; sold?: boolean }): Promise<void> {

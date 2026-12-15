@@ -4,127 +4,106 @@ import Footer from '../landing/components/Footer';
 
 export default function TermsPage() {
   return (
-    <div className="min-h-screen flex flex-col bg-white">
+    <div className="min-h-screen flex flex-col bg-paper">
       <Header />
-      
-      <main className="flex-1 max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-16">
-        <div className="prose prose-lg max-w-none">
-          <h1 className="text-4xl font-bold text-gray-900 mb-2">MARGINN TERMS OF SERVICE</h1>
-          <p className="text-gray-600 mb-8">Last updated: March 2026</p>
 
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">1. ABOUT MARGINN</h2>
-            <p className="text-gray-700 leading-relaxed">
-              Marginn is a resale intelligence tool operated by Jaedan Hughes. By using Marginn at marginn.co.uk you agree to these terms. If you disagree do not use the service.
+      <main className="flex-1 max-w-3xl mx-auto px-4 sm:px-6 py-12">
+        <div className="rounded-3xl border-2 border-brand-600 bg-brand-50 p-5 text-brand-700">
+          <p className="text-sm font-bold uppercase tracking-wide">Draft for legal review</p>
+          <h1 className="mt-1 text-3xl font-bold text-brand-700">Marginn terms of use</h1>
+          <p className="mt-2 text-sm">
+            Draft dated 15 December 2026. This is not in force and it is not legal advice. A lawyer needs to review it before a real shop pilot. It replaces the older reseller terms, including Drop In packs and non-refundable tokens, which do not describe the current product.
+          </p>
+        </div>
+
+        <div className="mt-8 space-y-8 text-stone-800">
+          <section className="rounded-3xl bg-white p-5 shadow-card">
+            <h2 className="text-xl font-bold text-brand-700">Who this draft is about</h2>
+            <p className="mt-2 leading-relaxed">
+              Marginn is a tool for UK charity shops and for people who buy from those shops to resell. It is operated by Jaedan Hughes. The public site is marginn.co.uk. Questions about this draft can go to marginnoffical@gmail.com.
             </p>
           </section>
 
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">2. WHAT MARGINN DOES</h2>
-            <p className="text-gray-700 leading-relaxed">
-              Marginn provides estimated resale valuations for second-hand clothing items based on image analysis and market data. All outputs including BUY, MAYBE and SKIP decisions are estimates only and do not constitute financial advice. You are solely responsible for any purchasing decisions you make.
+          <section className="rounded-3xl bg-white p-5 shadow-card">
+            <h2 className="text-xl font-bold text-brand-700">Shop tools</h2>
+            <p className="mt-2 leading-relaxed">
+              Charity shop tools are free in this product. Staff can photograph clothing, scan media barcodes, see a rail price aimed at a sale in about two weeks, and see a separate online figure. The online figure for pre-owned clothing is an asking-to-sold estimate from eBay UK asking prices, labelled as such. It is not a promise of what an item will sell for. Staff choose the price they print.
             </p>
           </section>
 
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">3. ACCURACY DISCLAIMER</h2>
-            <p className="text-gray-700 leading-relaxed">
-              Marginn uses AI image analysis and live market data to generate estimates. We do not guarantee the accuracy of any price estimate, demand score or resale valuation. Market conditions change rapidly and actual resale prices may differ significantly from estimates provided.
+          <section className="rounded-3xl bg-white p-5 shadow-card">
+            <h2 className="text-xl font-bold text-brand-700">Reseller Pro</h2>
+            <p className="mt-2 leading-relaxed">
+              Reseller Pro is listed at £3.99 per month. In this draft build, Stripe stays in test mode and starting checkout is not a live charge. There is no Drop In pack, scan token, Scout plan, or Trader plan in the current product. If a live subscription is switched on later, the price, the renewal date, and how to cancel need to be shown before anyone pays, and this draft will need to be replaced.
             </p>
           </section>
 
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">4. YOUR ACCOUNT</h2>
-            <p className="text-gray-700 leading-relaxed">
-              You are responsible for keeping your login credentials secure. You must be at least 18 years old to use Marginn. One account per person — creating multiple accounts to abuse free credits or tokens is prohibited and will result in permanent banning.
+          <section className="rounded-3xl bg-white p-5 shadow-card">
+            <h2 className="text-xl font-bold text-brand-700">Reserve and collect</h2>
+            <p className="mt-2 leading-relaxed">
+              A shop can let someone reserve an item and collect it in the shop. Each shop sets three things itself. There is no preset.
             </p>
-          </section>
-
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">5. SUBSCRIPTIONS AND TOKENS</h2>
-            <p className="text-gray-700 leading-relaxed mb-4">
-              <strong>Scout plan</strong> — £9.99/month, 75 scans per month, resets on billing date. Unused scans do not roll over.
-            </p>
-            <p className="text-gray-700 leading-relaxed mb-4">
-              <strong>Trader plan</strong> — £19/month, 200 scans per month, advanced features.
-            </p>
-            <p className="text-gray-700 leading-relaxed mb-4">
-              <strong>Drop In</strong> — £5 for 15 scans, one-off payment, non-refundable, no expiry.
-            </p>
-            <p className="text-gray-700 leading-relaxed">
-              All payments are processed securely. Subscriptions auto-renew unless cancelled before the renewal date. You can cancel anytime from your account settings.
-            </p>
-          </section>
-
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">6. REFUNDS</h2>
-            <p className="text-gray-700 leading-relaxed">
-              Token purchases are non-refundable. Subscription refunds are considered on a case by case basis within 7 days of purchase if the service was materially unavailable. Contact us at marginnoffical@gmail.com.
-            </p>
-          </section>
-
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">7. ACCEPTABLE USE</h2>
-            <p className="text-gray-700 leading-relaxed mb-3">You agree not to:</p>
-            <ul className="list-disc pl-6 space-y-2 text-gray-700">
-              <li>Use Marginn for any unlawful purpose</li>
-              <li>Attempt to reverse engineer or copy the platform</li>
-              <li>Scrape or extract data from Marginn</li>
-              <li>Share your account with others</li>
-              <li>Use automated tools to generate scans</li>
-              <li>Attempt to manipulate or game the algorithm</li>
+            <ul className="mt-3 list-disc space-y-2 pl-5">
+              <li>Hold deposit percentage, including 0 for no deposit. The deposit is a hold for the grace window. It is not a part payment toward the price. The full rail price is due at collection.</li>
+              <li>Grace window length, in hours, including 0 for no window.</li>
+              <li>How many items may be reserved at once. Further online reserves are queued until a held item is collected, sold in the shop, or the window ends.</li>
             </ul>
-          </section>
-
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">8. YOUR DATA</h2>
-            <p className="text-gray-700 leading-relaxed">
-              We collect scan data, account information and usage patterns to operate and improve the service. We do not sell your personal data to third parties. Aggregated anonymous data may be used for market research and product improvement. See our Privacy Policy for full details.
+            <p className="mt-3 leading-relaxed">
+              If the buyer does not collect before the window ends, the status changes from “reserved — grace window” to “sold online — deposit retained”, and scanning that item at the till is meant to block an in-store sale. If a walk-in buys the item during the window, the hold deposit is meant to be refunded. A volunteer can mark that the item was pulled off the floor during the window.
+            </p>
+            <p className="mt-3 leading-relaxed">
+              This draft does not take a card. Deposit status stays “not charged”, and any refund or retention label is a test-mode record only. A non-refundable deposit around 40–50% of the price may be hard to justify under UK consumer law, which is why a shop can set no deposit. What a shop is allowed to keep has to be checked by the shop and by a lawyer before any real money moves.
             </p>
           </section>
 
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">9. INTELLECTUAL PROPERTY</h2>
-            <p className="text-gray-700 leading-relaxed">
-              All content, algorithms, brand databases, pricing logic and design on Marginn are owned by Marginn. You may not copy, reproduce or distribute any part of the platform without written permission.
+          <section className="rounded-3xl bg-white p-5 shadow-card">
+            <h2 className="text-xl font-bold text-brand-700">Marketplace listings</h2>
+            <p className="mt-2 leading-relaxed">
+              A shop can put priced items on a public rail. Visitors see the shop, the town, and the rail price. They do not see the online estimate. Postage labels in this build are sandbox labels, not live carrier labels. An eBay connection, where it is offered, is sandbox until the shop completes its own connection.
             </p>
           </section>
 
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">10. LIMITATION OF LIABILITY</h2>
-            <p className="text-gray-700 leading-relaxed">
-              Marginn is not liable for any financial loss resulting from decisions made based on our estimates. Our total liability to you for any claim shall not exceed the amount you paid us in the 3 months prior to the claim.
+          <section className="rounded-3xl bg-white p-5 shadow-card">
+            <h2 className="text-xl font-bold text-brand-700">Prices are estimates</h2>
+            <p className="mt-2 leading-relaxed">
+              Brand reads can be wrong, especially when a label is unclear. A low-confidence brand is left out of the price search until a person confirms it. Items with no readable brand are priced from the item type and other visible attributes, not from placeholder text. Staff remain responsible for the price on the ticket and for any sale.
             </p>
           </section>
 
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">11. CHANGES TO TERMS</h2>
-            <p className="text-gray-700 leading-relaxed">
-              We may update these terms at any time. Continued use of Marginn after changes constitutes acceptance of the new terms. We will notify users of significant changes by email.
+          <section className="rounded-3xl bg-white p-5 shadow-card">
+            <h2 className="text-xl font-bold text-brand-700">Accounts and acceptable use</h2>
+            <p className="mt-2 leading-relaxed">
+              Shop staff, volunteers, and resellers need their own login. Keep the login private. Do not use Marginn to break the law, to scrape the service, or to pretend a test-mode payment or a sandbox label is a real one.
             </p>
           </section>
 
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">12. GOVERNING LAW</h2>
-            <p className="text-gray-700 leading-relaxed">
-              These terms are governed by the laws of England and Wales. Any disputes shall be resolved in the courts of England and Wales.
+          <section className="rounded-3xl bg-white p-5 shadow-card">
+            <h2 className="text-xl font-bold text-brand-700">Data</h2>
+            <p className="mt-2 leading-relaxed">
+              The draft privacy page describes shop, reseller, and donor information this product handles. Donor sale messages, where a shop turns them on, are not an HMRC Gift Aid submission.
             </p>
           </section>
 
-          <section className="mb-8">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">13. CONTACT</h2>
-            <p className="text-gray-700 leading-relaxed">
+          <section className="rounded-3xl bg-white p-5 shadow-card">
+            <h2 className="text-xl font-bold text-brand-700">Liability</h2>
+            <p className="mt-2 leading-relaxed">
+              This draft does not set a liability cap. A lawyer should write that clause before a pilot. Marginn should not be described as guaranteeing a sale price, a deposit outcome, or a legal result.
+            </p>
+          </section>
+
+          <section className="rounded-3xl bg-white p-5 shadow-card">
+            <h2 className="text-xl font-bold text-brand-700">Law and contact</h2>
+            <p className="mt-2 leading-relaxed">
+              The operator intends these terms, once reviewed, to be read under the law of England and Wales. That choice is part of the draft, not a completed legal opinion.
+            </p>
+            <p className="mt-3 leading-relaxed">
               Jaedan Hughes<br />
-              <a href="mailto:marginnoffical@gmail.com" className="text-teal-600 hover:text-teal-700 cursor-pointer">marginnoffical@gmail.com</a><br />
-              <a href="https://marginn.co.uk" className="text-teal-600 hover:text-teal-700 cursor-pointer">marginn.co.uk</a>
+              <a href="mailto:marginnoffical@gmail.com" className="text-brand-600 underline">marginnoffical@gmail.com</a><br />
+              <a href="https://marginn.co.uk" className="text-brand-600 underline">marginn.co.uk</a>
             </p>
           </section>
 
-          <div className="mt-12 pt-8 border-t border-gray-200">
-            <Link to="/" className="text-teal-600 hover:text-teal-700 font-medium cursor-pointer">
-              ← Back to Home
-            </Link>
-          </div>
+          <Link to="/" className="inline-block text-sm font-semibold text-brand-700">Back to home</Link>
         </div>
       </main>
 

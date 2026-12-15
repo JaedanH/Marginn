@@ -12,6 +12,7 @@ import {
 } from '../../../lib/pipelineDiagnostics';
 import { edgeFunctionAuthHeaders } from '@/supabaseClient';
 import DashboardScanResults from './DashboardScanResults';
+import { displayBrand } from '../../../../supabase/functions/_shared/brandSearchQuery.ts';
 
 export interface ScanResult {
   brand_name: string;
@@ -70,20 +71,8 @@ const CONDITION_MULT: Record<string, number> = {
   HEAVY_WEAR: 0.3,
 };
 
-function isUnknownBrandLabel(s: string): boolean {
-  const t = s.trim().toLowerCase();
-  return !t || t === 'unknown' || t === 'unknown brand' || t === 'n/a' || t === 'none';
-}
-
 function displayBrandFromAi(ai: Record<string, unknown>): string {
-  const raw = String(ai.brand_name ?? '').trim();
-  if (!isUnknownBrandLabel(raw)) return raw;
-  const sub = String(ai.sub_brand ?? '').trim();
-  if (sub && !isUnknownBrandLabel(sub)) return sub;
-  const parts = [ai.category, ai.style, ai.item_type]
-    .map((x) => String(x ?? '').trim())
-    .filter((p) => p && !isUnknownBrandLabel(p));
-  return parts.length ? `${parts.join(' ')} (brand unclear)` : 'Unknown Brand';
+  return displayBrand(ai);
 }
 
 function mapEdgeResponseToScanResult(data: Record<string, unknown>, buyPriceStr: string): ScanResult {

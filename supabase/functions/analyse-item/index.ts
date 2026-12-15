@@ -42,6 +42,7 @@ import {
   logEdgeSecretsAtStartup,
   scrapingBeeKeyDiag,
 } from "./_shared/edgeSecrets.ts";
+import { buildPricingSearch, readConfidence } from "../_shared/brandSearchQuery.ts";
 import {
   buildCompletePipelineReport,
   buildFailedReport,
@@ -280,37 +281,6 @@ function buildMarginFromResale(
   };
 }
 
-// ── Build enriched search query using ALL Claude fields ───────────────────────
-
-function isUnknownBrandName(s: string | undefined): boolean {
-  if (s === undefined || s === null) return true;
-  const t = String(s).trim().toLowerCase();
-  return t === "" || t === "unknown" || t === "unknown brand" || t === "n/a" || t === "none";
-}
-
-/** Prefer main brand; fall back to sub-brand / category+item so search + UI are not stuck on "Unknown". */
-function resolveBrandName(ai: Record<string, unknown>): string {
-  const raw = String(ai.brand_name ?? "").trim();
-  if (!isUnknownBrandName(raw)) return raw;
-  const sub = String(ai.sub_brand ?? "").trim();
-  if (sub && !isUnknownBrandName(sub)) return sub;
-  const item = String(ai.item_type ?? "").trim();
-  const cat = String(ai.category ?? "").trim();
-  const style = String(ai.style ?? "").trim();
-  const parts = [cat, style, item].filter((p) => p && !isUnknownBrandName(p));
-  if (parts.length > 0) return `${parts.join(" ")} (brand unclear)`;
-  return "Unknown Brand";
-}
-
-/** Brand string for comparable scoring — prefer readable AI brand over display fallback. */
-function brandForComparables(ai: Record<string, unknown>, displayBrand: string): string {
-  const raw = String(ai.brand_name ?? "").trim();
-  if (!isUnknownBrandName(raw)) return raw;
-  const sub = String(ai.sub_brand ?? "").trim();
-  if (sub && !isUnknownBrandName(sub)) return sub;
-  return displayBrand.replace(/\s*\(\s*brand unclear\s*\)\s*$/i, "").trim() || displayBrand;
-}
-
 function parseAiJsonObject(rawText: string): Record<string, unknown> {
   let cleaned = rawText.replace(/```json\s*/gi, "").replace(/```\s*/g, "").trim();
   const first = cleaned.indexOf("{");
@@ -319,43 +289,22 @@ function parseAiJsonObject(rawText: string): Record<string, unknown> {
   return JSON.parse(cleaned) as Record<string, unknown>;
 }
 
-function buildSearchQuery(ai: Record<string, unknown>): string {
-  const parts: string[] = [];
-  const brand = (ai.brand_name as string ?? "").trim();
-  if (brand && brand.toLowerCase() !== "unknown") parts.push(brand);
-  const subBrand = (ai.sub_brand as string ?? "").trim();
-  if (subBrand && subBrand.toLowerCase() !== "unknown" && subBrand.toLowerCase() !== brand.toLowerCase()) parts.push(subBrand);
-  const colour = (ai.colour as string ?? "").trim();
-  if (colour && colour.toLowerCase() !== "unknown") parts.push(colour);
-  const itemType = (ai.item_type as string ?? "").trim();
-  if (itemType && itemType.toLowerCase() !== "unknown") parts.push(itemType);
-  const gender = (ai.gender as string ?? "").trim();
-  if (gender && gender.toLowerCase() !== "unknown" && gender.toLowerCase() !== "unisex") parts.push(gender);
-  const style = (ai.style as string ?? "").trim();
-  if (style && style.toLowerCase() !== "unknown") parts.push(style);
-  const category = (ai.category as string ?? "").trim();
-  if (category && category.toLowerCase() !== "unknown") parts.push(category);
-  const era = (ai.era as string ?? "").trim();
-  if (era && era.toLowerCase() !== "unknown") parts.push(era);
-
-  const seen = new Set<string>();
-  const deduped: string[] = [];
-  for (const part of parts) {
-    const key = part.toLowerCase();
-    if (!seen.has(key)) { seen.add(key); deduped.push(part); }
-  }
-  return deduped.join(" ").trim();
-}
-
 const VISION_MODEL = "claude-sonnet-4-20250514";
 
 const VISION_PROMPT = `You are an expert vintage and streetwear grader. You may receive 1–3 photos of the same clothing item from different angles — treat them as one item and merge your conclusions into a single assessment.
 
 CRITICAL for brand_name:
 - Read every visible word: neck/care labels, chest/back prints, sleeve tags, tongue/heel text on shoes, wash tags, size tabs.
-- If you can read ANY brand-like text (Nike, Carhartt, "Champion", team names, spellings), use that exact string for brand_name — do NOT output "Unknown" or "Unknown Brand" while legible branding exists.
-- If only a team/league/collab is visible (e.g. "Lakers NBA"), put that in sub_brand and put the parent brand in brand_name if known, else put the clearest visible name in brand_name.
-- If truly no readable brand, set brand_name to "Unknown Brand" and still fill item_type, category, colour, gender from the photo.
+- If you can read ANY brand-like text (Nike, Carhartt, "Champion", team names, spellings), use that exact string for brand_name — do NOT output "Unknown" while legible branding exists.
+- brand_name is ONLY the brand. Never put a description, item type, colour, or the words "brand unclear" in brand_name.
+- If truly no readable brand, set brand_name to "Unknown" and brand_confidence below 0.4. Still fill item_type, category, colour, gender, and product_line from the photo.
+- If the brand is partly readable or you are guessing, keep your best brand_name but set brand_confidence below 0.7.
+
+CRITICAL for product_line:
+- product_line is the model or product line when it is readable: "1460", "501", "Air Force 1", "Stan Smith".
+- Keep it even when you also know the garment. Dr Martens 1460 → brand_name "Dr Martens", product_line "1460", item_type "boot". Levi's 501 → brand_name "Levi's", product_line "501", item_type "jeans".
+- Do not replace a visible model with a generic name such as "Snow Boot". item_type stays the garment. The model stays in product_line.
+- Empty string when no model or product line is visible.
 
 CRITICAL for size_label:
 - If a printed size tag, neck label size, or care-label size is clearly visible (e.g. "M", "L", "UK 10", "32W 32L", "EU 42"), copy it exactly into size_label.
@@ -363,8 +312,9 @@ CRITICAL for size_label:
 
 Return JSON only — no markdown fences, no commentary. Single JSON object:
 {
-  "brand_name": "main brand e.g. Mitchell and Ness",
-  "sub_brand": "team, collection or sub-label visible on item e.g. Philadelphia Eagles, Supreme Box Logo, Chicago Bulls — empty string if none",
+  "brand_name": "main brand e.g. Dr Martens — or Unknown when no brand is readable",
+  "sub_brand": "team, collection or sub-label visible on item e.g. Philadelphia Eagles — empty string if none",
+  "product_line": "model or product line e.g. 1460, 501, Air Max — empty string if none",
   "brand_confidence": 0.0,
   "condition_grade": "LIKE_NEW",
   "item_type_bucket": "MED",
@@ -560,34 +510,89 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     throw e;
   }
 
-  const itemTypeForRelevance = String(aiResult.item_type ?? "").trim();
+  const productLineForRelevance = String(aiResult.product_line ?? "").trim();
+  const itemTypeForRelevance = [productLineForRelevance, String(aiResult.item_type ?? "").trim()]
+    .filter(Boolean)
+    .join(" ");
+  const trustedBrandLookup = brandName !== "Unknown" && brandName !== "Unknown brand";
 
-  const [brandResult, ebayMarket, vintedMarket, depopMarket] = await Promise.allSettled([
-    supabase
-      .from("brands")
-      .select("brand_name, brand_tier, baseline_resale_gbp, vinted_min, vinted_max, ebay_min, ebay_max, depop_min, depop_max, display_tier")
-      .ilike("brand_name", brandName)
-      .limit(1),
+  const [brandResult, ebayMarket] = await Promise.all([
+    (trustedBrandLookup
+      ? supabase
+        .from("brands")
+        .select("brand_name, brand_tier, baseline_resale_gbp, vinted_min, vinted_max, ebay_min, ebay_max, depop_min, depop_max, display_tier")
+        .ilike("brand_name", brandName)
+        .limit(1)
+      : Promise.resolve({ data: [] as Record<string, unknown>[] | null, error: null }))
+      .then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason }),
+      ),
     extractPlatformMarketData({
       platform: "ebay",
       searchUrl: ebayUrl,
       searchKeywords: searchQuery,
-      brandName,
+      brandName: trustedBrandLookup ? brandName : "",
       itemType: itemTypeForRelevance,
-    }),
-    extractPlatformMarketData({
-      platform: "vinted",
-      searchUrl: vintedUrl,
-      brandName,
-      itemType: itemTypeForRelevance,
-    }),
-    extractPlatformMarketData({
-      platform: "depop",
-      searchUrl: depopUrl,
-      brandName,
-      itemType: itemTypeForRelevance,
-    }),
+    }).then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (reason) => ({ status: "rejected" as const, reason }),
+    ),
   ]);
+
+  const ebayPreviewCount = ebayMarket.status === "fulfilled"
+    ? Math.max(
+      ebayMarket.value.prices.length,
+      ebayMarket.value.listings.length,
+      ebayMarket.value.soldCount ?? 0,
+    )
+    : 0;
+  // Vinted and Depop go through ScrapingBee and can take the full scrape timeout.
+  // Skip them when eBay Browse already has enough listings. The eBay asking sample,
+  // and any labelled asking-to-sold estimate built from it, stays the price.
+  const [vintedMarket, depopMarket] = ebayPreviewCount >= MIN_EBAY_SOLD_COMPS_FOR_DISPLAY
+    ? [
+      {
+        status: "fulfilled" as const,
+        value: {
+          platform: "vinted" as const,
+          prices: [] as number[],
+          listings: [],
+          method: "regex_fallback" as const,
+          soldCount: 0,
+        },
+      },
+      {
+        status: "fulfilled" as const,
+        value: {
+          platform: "depop" as const,
+          prices: [] as number[],
+          listings: [],
+          method: "regex_fallback" as const,
+          soldCount: 0,
+        },
+      },
+    ]
+    : await Promise.all([
+      extractPlatformMarketData({
+        platform: "vinted",
+        searchUrl: vintedUrl,
+        brandName: trustedBrandLookup ? brandName : "",
+        itemType: itemTypeForRelevance,
+      }).then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason }),
+      ),
+      extractPlatformMarketData({
+        platform: "depop",
+        searchUrl: depopUrl,
+        brandName: trustedBrandLookup ? brandName : "",
+        itemType: itemTypeForRelevance,
+      }).then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason }),
+      ),
+    ]);
 
   let brandData: Record<string, unknown> | null = null;
   if (brandResult.status === "fulfilled") {
@@ -642,7 +647,7 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     : "GOOD";
 
   let comparablesResult: FindBestComparablesResult | null = null;
-  const comparableBrand = brandForComparables(aiResult, brandName);
+  const comparableBrand = trustedBrandLookup ? brandName : "";
   try {
     comparablesResult = findBestComparables(
       {
@@ -1408,15 +1413,23 @@ serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
       }
     }
 
-    const brandName: string = resolveBrandName(aiResult);
-    console.log("Resolved brand_name:", brandName);
-    aiResult = { ...aiResult, brand_name: brandName };
+    const pricing = buildPricingSearch(aiResult);
+    const brandName = pricing.brand || "Unknown";
+    console.log("Resolved brand_name:", brandName, "needs_check:", pricing.brandNeedsCheck, "query:", pricing.query);
+    aiResult = {
+      ...aiResult,
+      brand_name: brandName,
+      brand_guess: pricing.brandGuess,
+      product_line: pricing.productLine,
+      brand_needs_check: pricing.brandNeedsCheck,
+      brand_confidence: readConfidence(aiResult.brand_confidence),
+    };
 
     if (supabaseCache && scanFingerprint) {
       await upsertIdentificationCache(supabaseCache, scanFingerprint, aiResult);
     }
 
-    const searchQuery = buildSearchQuery(aiResult);
+    const searchQuery = pricing.query;
 
     const finishArgs: FinishScanArgs = {
       req,

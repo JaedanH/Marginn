@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import CharityShell from './CharityShell';
 import { useCharityWorkspace } from '../../charity/useCharityWorkspace';
-import { addShop, errorText, updateShopListing } from '../../charity/api';
+import { addShop, errorText, loadReserveSettings, saveReserveSettings, updateShopListing } from '../../charity/api';
+import { validateReserveRules, type ReserveRules } from '../../charity/reserveRules';
 import { clampCommission } from '../../charity/marketplace';
 import { loadPractice, updatePractice } from '../../charity/practiceStore';
 import { suggestRailRatio } from '../../charity/scan/pricing';
@@ -25,6 +26,9 @@ export default function ShopsPage() {
   const [threshold, setThreshold] = useState(25);
   const [postage, setPostage] = useState(3.95);
   const [commissionPct, setCommissionPct] = useState(6);
+  const [depositPct, setDepositPct] = useState('');
+  const [graceHours, setGraceHours] = useState('');
+  const [reserveCap, setReserveCap] = useState('');
 
   useEffect(() => {
     if (workspace.mode === 'practice' || workspace.mode === 'offline') {
@@ -42,6 +46,9 @@ export default function ShopsPage() {
         setThreshold(shop.sendOnlineThresholdGbp ?? 25);
         setPostage(shop.postageGbp ?? 3.95);
         setCommissionPct(Math.round((shop.commissionRate ?? 0.06) * 100));
+        setDepositPct(shop.holdDepositPercent == null ? '' : String(shop.holdDepositPercent));
+        setGraceHours(shop.graceWindowHours == null ? '' : String(shop.graceWindowHours));
+        setReserveCap(shop.maxConcurrentReserves == null ? '' : String(shop.maxConcurrentReserves));
       }
     }
   }, [workspace.mode]);
@@ -59,6 +66,12 @@ export default function ShopsPage() {
     setThreshold(Number(shop.send_online_threshold_gbp ?? 25));
     setPostage(Number(shop.postage_gbp ?? 3.95));
     setCommissionPct(Math.round(Number(shop.commission_rate ?? 0.06) * 100));
+    void loadReserveSettings(shop.id).then((rules) => {
+      if (!rules) return;
+      setDepositPct(rules.holdDepositPercent == null ? '' : String(rules.holdDepositPercent));
+      setGraceHours(rules.graceWindowHours == null ? '' : String(rules.graceWindowHours));
+      setReserveCap(rules.maxConcurrentReserves == null ? '' : String(rules.maxConcurrentReserves));
+    });
   }, [workspace.mode, workspace.activeShop]);
 
   const shops = workspace.mode === 'remote' ? workspace.shops : practiceShops;
@@ -91,8 +104,9 @@ export default function ShopsPage() {
             railRatio: 0.4,
             sendOnlineThresholdGbp: 25,
             outcomes: [],
-            depositFlatGbp: 2,
-            holdHours: 24,
+            holdDepositPercent: null,
+            graceWindowHours: null,
+            maxConcurrentReserves: null,
             donorMessagesEnabled: false,
             donorTemplate: 'Your {item} sold for £{price}. If Gift Aid applies, the claim is 25p per £1. This is not an HMRC submission.',
             postageGbp: 3.95,
@@ -265,6 +279,100 @@ export default function ShopsPage() {
           </label>
           <button type="submit" disabled={busy} className="justify-self-start bg-[#1a3d2b] text-white text-sm font-semibold px-4 py-2 rounded-md disabled:opacity-50">
             Save rail settings
+          </button>
+        </form>
+      )}
+      {workspace.mode !== 'setup' && (
+        <form
+          className="mb-6 grid gap-3 rounded-3xl border border-brand-200 bg-white p-4 shadow-card"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const rules: ReserveRules = {
+              holdDepositPercent: depositPct.trim() === '' ? null : Number(depositPct),
+              graceWindowHours: graceHours.trim() === '' ? null : Number(graceHours),
+              maxConcurrentReserves: reserveCap.trim() === '' ? null : Number(reserveCap),
+            };
+            const invalid = validateReserveRules(rules);
+            if (invalid) {
+              showToast(invalid, 'error');
+              return;
+            }
+            void (async () => {
+              setBusy(true);
+              try {
+                if (workspace.mode === 'remote' && workspace.activeShop) {
+                  await saveReserveSettings(workspace.activeShop.id, rules);
+                  await workspace.refresh();
+                } else {
+                  const next = updatePractice((state) => {
+                    const shop = state.shops.find((entry) => entry.id === state.activeShopId) ?? state.shops[0];
+                    if (!shop) return;
+                    shop.holdDepositPercent = rules.holdDepositPercent;
+                    shop.graceWindowHours = rules.graceWindowHours;
+                    shop.maxConcurrentReserves = rules.maxConcurrentReserves;
+                  });
+                  setPracticeShops(next.shops);
+                }
+                showToast('Reserve settings saved. No card is charged.', 'success');
+              } catch (err) {
+                showToast(errorText(err), 'error');
+              } finally {
+                setBusy(false);
+              }
+            })();
+          }}
+        >
+          <h2 className="font-semibold text-brand-700">Reserve and collect</h2>
+          <p className="text-sm text-stone-600">
+            Three settings, with no preset. This shop chooses each one, including 0. The hold deposit is not a part payment. The full rail price is due at collection. If the buyer does not come before the window ends, the shop keeps the deposit. If a walk-in buys the item during the window, the deposit is marked refunded. Stripe test mode. No card is charged.
+          </p>
+          <p className="text-sm text-stone-600">
+            A non-refundable deposit around 40–50% of the price may be hard to justify under UK consumer law. Set the percentage to 0 if this shop does not want a deposit. This screen is not legal advice.
+          </p>
+          <label className="text-sm font-medium">
+            Hold deposit %
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step={1}
+              value={depositPct}
+              onChange={(event) => setDepositPct(event.target.value)}
+              placeholder="Not set"
+              className="mt-1 w-28 rounded-xl border border-stone-300 px-3 py-2"
+            />
+          </label>
+          <label className="text-sm font-medium">
+            Grace window (hours, 0 for none)
+            <input
+              type="number"
+              min={0}
+              max={168}
+              step={1}
+              value={graceHours}
+              onChange={(event) => setGraceHours(event.target.value)}
+              placeholder="Not set"
+              className="mt-1 w-28 rounded-xl border border-stone-300 px-3 py-2"
+            />
+          </label>
+          <label className="text-sm font-medium">
+            Max items reserved at once
+            <input
+              type="number"
+              min={0}
+              max={500}
+              step={1}
+              value={reserveCap}
+              onChange={(event) => setReserveCap(event.target.value)}
+              placeholder="Not set"
+              className="mt-1 w-28 rounded-xl border border-stone-300 px-3 py-2"
+            />
+          </label>
+          <p className="text-xs text-stone-500">
+            After the grace window, status changes from reserved — grace window to sold online — deposit retained, and the till blocks an in-store sale. A cap of 0 queues new online reserves. Stripe test mode. deposit_status stays not_charged.
+          </p>
+          <button type="submit" disabled={busy} className="btn-primary w-fit">
+            Save reserve settings
           </button>
         </form>
       )}
