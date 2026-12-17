@@ -5,6 +5,7 @@
  */
 
 import type { IdentificationSource } from './identifyItem';
+import { settleReservations, type ReservationRecord, type ReservationStatus } from './reserveRules';
 import type { PostageLabelRecord } from './postage';
 import type { OnlineReason, OnlineValueSource, PriceSource } from './priceAdvice';
 import type { ShopCategory, ShopCondition } from './pricingGuide';
@@ -24,8 +25,16 @@ export interface PracticeShop {
   railRatio: number;
   sendOnlineThresholdGbp: number;
   outcomes: Array<'sold_fast' | 'sold' | 'reduced' | 'unsold'>;
-  depositFlatGbp: number;
-  holdHours: number;
+  /** Legacy flat deposit. Not used for new reserves. */
+  depositFlatGbp?: number;
+  /** Legacy hold length. Not used for new reserves. */
+  holdHours?: number;
+  /** Null until this shop saves it. 0 means no deposit. */
+  holdDepositPercent: number | null;
+  /** Null until this shop saves it. 0 means no grace window. */
+  graceWindowHours: number | null;
+  /** Null until this shop saves it. */
+  maxConcurrentReserves: number | null;
   donorMessagesEnabled: boolean;
   donorTemplate: string;
   postageGbp: number;
@@ -63,6 +72,7 @@ export interface PracticeItem {
   hiddenFromPublic: boolean;
   soldAt: string | null;
   donorOptIn: boolean;
+  barcode?: string;
   createdAt: string;
 }
 
@@ -91,16 +101,7 @@ export interface PracticeMarketplaceListing {
   postageLabel: PostageLabelRecord | null;
 }
 
-export interface PracticeReservation {
-  id: string;
-  itemId: string;
-  depositGbp: number;
-  collectionCode: string;
-  reservedUntil: string;
-  status: 'held' | 'collected' | 'released';
-  /** Always states that no card was taken in practice mode. */
-  payment: 'not_charged';
-}
+export type PracticeReservation = ReservationRecord;
 
 export interface PracticeState {
   organisationName: string;
@@ -129,8 +130,9 @@ function emptyState(): PracticeState {
       railRatio: 0.4,
       sendOnlineThresholdGbp: 25,
       outcomes: [],
-      depositFlatGbp: 2,
-      holdHours: 24,
+      holdDepositPercent: null,
+      graceWindowHours: null,
+      maxConcurrentReserves: null,
       donorMessagesEnabled: false,
       donorTemplate: 'Your {item} sold for £{price}. If Gift Aid applies, the claim is 25p per £1. This is not an HMRC submission.',
       postageGbp: 3.95,
@@ -145,13 +147,47 @@ function emptyState(): PracticeState {
   };
 }
 
+function normalizeReservation(
+  row: Partial<PracticeReservation> & { status?: string },
+  activeShopId: string,
+  items: PracticeItem[],
+): PracticeReservation {
+  const item = items.find((entry) => entry.id === row.itemId);
+  const rawStatus = String(row.status ?? '');
+  const raw = rawStatus === 'held' ? 'reserved_grace' : rawStatus;
+  const status: ReservationStatus = raw === 'queued'
+    || raw === 'reserved_grace'
+    || raw === 'sold_online_deposit_retained'
+    || raw === 'collected'
+    || raw === 'sold_in_store'
+    || raw === 'released'
+    ? raw
+    : 'released';
+  return {
+    id: row.id ?? crypto.randomUUID(),
+    itemId: row.itemId ?? '',
+    shopId: row.shopId || item?.shopId || activeShopId,
+    railPriceGbp: row.railPriceGbp ?? item?.suggestedPriceGbp ?? 0,
+    depositGbp: row.depositGbp ?? 0,
+    depositPercent: row.depositPercent ?? 0,
+    balanceDueGbp: row.balanceDueGbp ?? item?.suggestedPriceGbp ?? 0,
+    collectionCode: row.collectionCode ?? '',
+    reservedUntil: row.reservedUntil ?? null,
+    status,
+    payment: 'not_charged',
+    depositOutcome: row.depositOutcome ?? 'none',
+    pulledAt: row.pulledAt ?? null,
+    createdAt: row.createdAt ?? new Date().toISOString(),
+  };
+}
+
 export function loadPractice(): PracticeState {
   try {
     const raw = sessionStorage.getItem(KEY);
     if (!raw) return emptyState();
     const parsed = JSON.parse(raw) as PracticeState;
     if (!parsed?.shops?.length) return emptyState();
-    parsed.shops = parsed.shops.map((shop) => ({
+    const shopDefaults: Omit<PracticeShop, 'id' | 'name' | 'town'> = {
       postcode: '',
       address: '',
       openingHours: '',
@@ -160,24 +196,50 @@ export function loadPractice(): PracticeState {
       railRatio: 0.4,
       sendOnlineThresholdGbp: 25,
       outcomes: [],
-      depositFlatGbp: 2,
-      holdHours: 24,
+      holdDepositPercent: null,
+      graceWindowHours: null,
+      maxConcurrentReserves: null,
       donorMessagesEnabled: false,
       donorTemplate: 'Your {item} sold for £{price}. If Gift Aid applies, the claim is 25p per £1. This is not an HMRC submission.',
       postageGbp: 3.95,
       commissionRate: 0.06,
+    };
+    parsed.shops = parsed.shops.map((shop) => ({
+      ...shopDefaults,
       ...shop,
+      holdDepositPercent: shop.holdDepositPercent ?? null,
+      graceWindowHours: shop.graceWindowHours ?? null,
+      maxConcurrentReserves: shop.maxConcurrentReserves ?? null,
     }));
     parsed.items = (parsed.items ?? []).map((item) => ({
-      sizeLabel: '',
-      hiddenFromPublic: false,
-      soldAt: null,
-      giftAid: false,
-      donorReference: '',
-      donorOptIn: false,
+      ...{
+        sizeLabel: '',
+        hiddenFromPublic: false,
+        soldAt: null as string | null,
+        giftAid: false,
+        donorReference: '',
+        donorOptIn: false,
+        barcode: '',
+      },
       ...item,
     }));
-    parsed.reservations = parsed.reservations ?? [];
+    parsed.reservations = (parsed.reservations ?? []).map((row) =>
+      normalizeReservation(row, parsed.activeShopId, parsed.items),
+    );
+    const settled = settleReservations(
+      parsed.reservations,
+      (shopId) => {
+        const shop = parsed.shops.find((entry) => entry.id === shopId);
+        return {
+          holdDepositPercent: shop?.holdDepositPercent ?? null,
+          graceWindowHours: shop?.graceWindowHours ?? null,
+          maxConcurrentReserves: shop?.maxConcurrentReserves ?? null,
+        };
+      },
+      Date.now(),
+    );
+    parsed.reservations = settled.reservations;
+    if (settled.changed) savePractice(parsed);
     parsed.listings = (parsed.listings ?? []).map((row) => ({
       ...row,
       labelStatus: row.labelStatus ?? 'none',

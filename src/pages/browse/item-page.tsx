@@ -86,10 +86,11 @@ export default function BrowseItemPage() {
               {reserveError && <p className="mt-2 text-sm text-red-700">{reserveError}</p>}
               {hold && (
                 <div className="mt-4 rounded-2xl border border-brand-200 bg-brand-50 p-4 text-sm text-brand-700">
-                  <p className="font-semibold">Reserved for {hold.reservedUntil.slice(0, 16).replace('T', ' ')} UTC</p>
+                  <p className="font-semibold">{hold.message}</p>
                   <p className="mt-1">Collection code {hold.collectionCode}. Show this at the shop.</p>
-                  <p className="mt-1">Deposit £{hold.depositGbp.toFixed(2)}. No card was charged. Stripe test mode is not configured in this browser.</p>
-                  <p className="mt-1">On collection the deposit is meant to count towards the rail price. On a no-show the hold ends after the window. Whether the shop keeps a deposit is a shop setting, and no money has moved.</p>
+                  {hold.reservedUntil && (
+                    <p className="mt-1">Window ends {hold.reservedUntil.slice(0, 16).replace('T', ' ')} UTC.</p>
+                  )}
                 </div>
               )}
             </div>

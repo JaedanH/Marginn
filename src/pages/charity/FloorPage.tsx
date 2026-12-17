@@ -4,6 +4,7 @@ import { Camera, ScanBarcode } from 'lucide-react';
 import CharityShell from './CharityShell';
 import BarcodeScanPanel from './BarcodeScanPanel';
 import PriceTickets, { type PriceTicket } from './PriceTickets';
+import TillCheck from './TillCheck';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { edgeFunctionAuthHeaders } from '../../supabaseClient';
@@ -13,6 +14,8 @@ import { identifyPhotos } from '../../charity/scan/pipeline';
 import { fetchEbayActiveMedian } from '../../charity/scan/ebayBrowse';
 import { quotePrice } from '../../charity/scan/pricing';
 import { BRAND_ACCEPT_CONFIDENCE } from '../../charity/scan/parseLabel';
+import { shopPricingQuery } from '../../../supabase/functions/_shared/brandSearchQuery.ts';
+import BrandCheckPrompt from '../../components/feature/BrandCheckPrompt';
 import { LOW_CONFIDENCE } from '../../charity/scan/types';
 import type { ScanPhoto } from '../../charity/scan/types';
 import GuidedCapture from './GuidedCapture';
@@ -59,17 +62,18 @@ export default function FloorPage() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [captureKey, setCaptureKey] = useState(0);
-  const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [category, setCategory] = useState<ShopCategory | ''>('');
   const [condition, setCondition] = useState<ShopCondition | ''>('');
   const [brand, setBrand] = useState('');
+  const [productLine, setProductLine] = useState('');
   const [style, setStyle] = useState('');
+  const [pricingPhase, setPricingPhase] = useState<'label' | 'ebay' | null>(null);
+  const [waitSeconds, setWaitSeconds] = useState(0);
   const [sizeLabel, setSizeLabel] = useState('');
   const [giftAid, setGiftAid] = useState(false);
   const [donorOptIn, setDonorOptIn] = useState(false);
   const [donorReference, setDonorReference] = useState('');
-  const [liveValue, setLiveValue] = useState<number | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [photoWasRead, setPhotoWasRead] = useState(false);
   const [idNote, setIdNote] = useState('Photograph the front, the brand label, and the care label. Then confirm anything highlighted.');
@@ -120,6 +124,15 @@ export default function FloorPage() {
     window.print();
     setPrintJob(null);
   }, [printJob]);
+
+  useEffect(() => {
+    if (!identifying && pricingPhase == null) {
+      setWaitSeconds(0);
+      return;
+    }
+    const id = window.setInterval(() => setWaitSeconds((seconds) => seconds + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [identifying, pricingPhase]);
 
   useEffect(() => {
     const paymentSuccess = searchParams.get('payment_success');
@@ -198,63 +211,107 @@ export default function FloorPage() {
     };
   };
 
-  const identify = async (shots: ScanPhoto[], clip = false) => {
-    setIdentifying(true);
-    setIdNote('Reading the label with Tesseract, then classifying the front photo with CLIP if it loads.');
+  const loadEbayPrice = async (input: {
+    brand: string;
+    brandConfirmed: boolean;
+    productLine: string;
+    category: ShopCategory | '';
+    style: string;
+    material: string;
+    note: string;
+  }) => {
+    setPricingPhase('ebay');
+    setEbayMedian(null);
+    setEbayLow(null);
+    setEbayHigh(null);
+    setEbayEstimatedSold(false);
+    setEbayCount(0);
+    setIdNote(`${input.note} A seed rail price is shown while eBay UK asking prices are checked.`.trim());
     try {
-      const result = await identifyPhotos(shots, { clip });
-      setPhotoWasRead(true);
-      if (result.category.value) setCategory(result.category.value);
-      const hinted = brand.trim();
-      if (result.brand.value) setBrand(result.brand.value);
-      else if (!hinted) setBrand('');
-      setRawOcr(result.rawOcr);
-      if (result.sizeLabel.value) setSizeLabel(result.sizeLabel.value);
-      if (result.style.value) setStyle(result.style.value);
-      setConf({
-        category: result.category.confidence,
-        brand: result.brand.value ? result.brand.confidence : hinted ? 1 : result.brand.confidence,
-        size: result.sizeLabel.confidence,
-        material: result.material.confidence,
-        condition: result.condition.confidence,
+      const query = shopPricingQuery({
+        brand: input.brand,
+        brandConfirmed: input.brandConfirmed,
+        productLine: input.productLine,
+        categoryLabel: input.category ? CATEGORY_LABELS[input.category] : '',
+        style: input.style,
+        material: input.material,
       });
-      const pricedBrand = result.brand.value || hinted;
-      const query = [pricedBrand, result.category.value].filter(Boolean).join(' ');
       const ebay = await fetchEbayActiveMedian(query);
       setEbayMedian(ebay.medianGbp);
       setEbayLow(ebay.lowGbp);
       setEbayHigh(ebay.highGbp);
       setEbayEstimatedSold(ebay.estimatedSold);
       setEbayCount(ebay.count);
-      setIdNote(`${result.note} ${ebay.note}`.trim());
+      setIdNote(`${input.note} ${ebay.note}`.trim());
+    } catch (err) {
+      setIdNote(err instanceof Error ? err.message : 'eBay UK prices were not reached. The seed rail price is still shown.');
+    } finally {
+      setPricingPhase(null);
+    }
+  };
+
+  const identify = async (shots: ScanPhoto[], clip = false) => {
+    setIdentifying(true);
+    setPricingPhase('label');
+    setIdNote('Reading the label. The rail price will show as soon as the category is known.');
+    try {
+      const result = await identifyPhotos(shots, { clip });
+      setPhotoWasRead(true);
+      if (result.category.value) setCategory(result.category.value);
+      const hinted = brand.trim();
+      const staffAlreadyConfirmed = (conf.brand ?? 0) >= BRAND_ACCEPT_CONFIDENCE;
+      const readBrand = result.brand.value || hinted;
+      const confirmed = result.brand.confidence >= BRAND_ACCEPT_CONFIDENCE
+        || (staffAlreadyConfirmed && hinted.length > 0 && !result.brand.value);
+      if (readBrand) setBrand(readBrand);
+      else setBrand('');
+      if (result.productLine) setProductLine(result.productLine);
+      setRawOcr(result.rawOcr);
+      if (result.sizeLabel.value) setSizeLabel(result.sizeLabel.value);
+      if (result.style.value) setStyle(result.style.value);
+      setConf({
+        category: result.category.confidence,
+        brand: readBrand ? (confirmed ? Math.max(result.brand.confidence, BRAND_ACCEPT_CONFIDENCE) : result.brand.confidence) : 0,
+        size: result.sizeLabel.confidence,
+        material: result.material.confidence,
+        condition: result.condition.confidence,
+      });
       const front = shots.find((shot) => shot.role === 'front');
       if (front && !previewRef.current) {
         const url = URL.createObjectURL(front.file);
         previewRef.current = url;
         setPreview(url);
-        if (front.file instanceof File) setFile(front.file);
       }
+      setIdentifying(false);
+      await loadEbayPrice({
+        brand: readBrand,
+        brandConfirmed: confirmed && readBrand.length > 0,
+        productLine: result.productLine || productLine,
+        category: result.category.value || category,
+        style: result.style.value || style,
+        material: '',
+        note: result.note,
+      });
     } catch (err) {
       setIdNote(err instanceof Error ? err.message : 'The open-model read failed. Choose the category yourself. No price was invented from a failed read.');
-    } finally {
       setIdentifying(false);
+      setPricingPhase(null);
     }
   };
 
   const resetItem = () => {
-    setFile(null);
     if (previewRef.current?.startsWith('blob:')) URL.revokeObjectURL(previewRef.current);
     previewRef.current = null;
     setPreview(null);
     setCategory('');
     setCondition('');
     setBrand('');
+    setProductLine('');
     setRawOcr('');
     setStyle('');
     setSizeLabel('');
     setGiftAid(false);
     setDonorReference('');
-    setLiveValue(null);
     setImageUrl(null);
     setPhotoWasRead(false);
     setDonorOptIn(false);
@@ -279,9 +336,7 @@ export default function FloorPage() {
       showToast('Photo must be under 10MB', 'error');
       return;
     }
-    setFile(next);
     setPhotoWasRead(false);
-    setLiveValue(null);
     setImageUrl(null);
     setIdNote('Photo ready. You can clean the background while the label is read.');
     if (previewRef.current?.startsWith('blob:')) URL.revokeObjectURL(previewRef.current);
@@ -556,6 +611,10 @@ export default function FloorPage() {
         )}
       </div>
 
+      <div className="mb-5 max-w-xl">
+        <TillCheck />
+      </div>
+
       <ol className="mb-5 flex flex-wrap gap-2 text-xs font-semibold uppercase tracking-wide text-brand-700">
         <li className="rounded-full bg-white px-3 py-2 shadow-sm">{inputMode === 'barcode' ? '1 Barcode' : '1 Photo'}</li>
         <li className="rounded-full bg-white px-3 py-2 shadow-sm">2 Confirm</li>
@@ -639,11 +698,47 @@ export default function FloorPage() {
                 value={brand}
                 onChange={(event) => {
                   setBrand(event.target.value);
-                  setConf((current) => ({ ...current, brand: event.target.value.trim() ? 1 : 0 }));
+                  setConf((current) => ({ ...current, brand: event.target.value.trim() ? 0.55 : 0 }));
                 }}
                 placeholder="If you know it"
               />
             </label>
+            {brand.trim() && (conf.brand ?? 0) > 0 && (conf.brand ?? 0) < BRAND_ACCEPT_CONFIDENCE && (
+              <BrandCheckPrompt
+                brand={brand.trim()}
+                confidence={conf.brand ?? null}
+                onConfirm={() => {
+                  setConf((current) => ({ ...current, brand: 1 }));
+                  void loadEbayPrice({
+                    brand: brand.trim(),
+                    brandConfirmed: true,
+                    productLine,
+                    category,
+                    style,
+                    material: '',
+                    note: 'Brand confirmed by staff.',
+                  });
+                }}
+              />
+            )}
+            {(identifying || pricingPhase) && (
+              <div className="mt-3 rounded-3xl border border-brand-200 bg-white p-4" role="status" aria-live="polite">
+                <p className="text-sm font-semibold text-brand-700">
+                  {pricingPhase === 'ebay' ? 'Checking eBay UK asking prices' : 'Reading the label'} · {waitSeconds}s
+                </p>
+                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-brand-50">
+                  <div
+                    className="h-full rounded-full bg-brand-600 transition-all"
+                    style={{ width: pricingPhase === 'ebay' ? '70%' : '35%' }}
+                  />
+                </div>
+                <ol className="mt-3 space-y-1 text-sm text-stone-600">
+                  <li>{identifying || pricingPhase === 'label' ? 'Reading the label…' : 'Label read'}</li>
+                  <li>{pricingPhase === 'ebay' ? 'Checking eBay UK asking prices…' : 'eBay prices next'}</li>
+                  <li>Rail price uses the seed table until the asking-to-sold estimate is back</li>
+                </ol>
+              </div>
+            )}
             <p className="mt-2 text-xs text-gray-500">{photoWasRead ? 'Open-model read — confirm highlighted fields' : preview ? 'Photo attached' : 'Not read yet'}</p>
             <p className="mt-2 text-sm text-gray-600">{idNote}</p>
           <button
@@ -700,7 +795,7 @@ export default function FloorPage() {
                 value={brand}
                 onChange={(event) => {
                   setBrand(event.target.value);
-                  setConf((current) => ({ ...current, brand: event.target.value.trim() ? 1 : 0 }));
+                  setConf((current) => ({ ...current, brand: event.target.value.trim() ? 0.55 : 0 }));
                 }}
                 placeholder="Unknown"
               />

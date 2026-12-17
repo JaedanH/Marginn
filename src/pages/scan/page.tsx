@@ -41,6 +41,7 @@ import {
   parseForensicAuthentication,
   type ForensicAuthentication,
 } from '../../lib/forensicAuthentication';
+import { buildPricingSearch, displayBrand } from '../../../supabase/functions/_shared/brandSearchQuery.ts';
 import {
   applyComparableRemoval,
   hasAnyComparables,
@@ -58,6 +59,8 @@ export interface IdentifiedItem {
   id: string;
   brand: string;
   productLine?: string;
+  brandNeedsCheck?: boolean;
+  brandConfidence?: number;
   itemName: string;
   category: string;
   condition: string;
@@ -313,20 +316,8 @@ const CONDITION_LABEL: Record<string, string> = {
   HEAVY_WEAR: 'Heavy Wear',
 };
 
-function isUnknownBrandLabel(s: string): boolean {
-  const t = s.trim().toLowerCase();
-  return !t || t === 'unknown' || t === 'unknown brand' || t === 'n/a' || t === 'none';
-}
-
 function displayBrandFromAi(aiData: Record<string, unknown>): string {
-  const raw = String(aiData.brand_name ?? '').trim();
-  if (!isUnknownBrandLabel(raw)) return raw;
-  const sub = String(aiData.sub_brand ?? '').trim();
-  if (sub && !isUnknownBrandLabel(sub)) return sub;
-  const parts = [aiData.category, aiData.style, aiData.item_type]
-    .map((x) => String(x ?? '').trim())
-    .filter((p) => p && !isUnknownBrandLabel(p));
-  return parts.length ? `${parts.join(' ')} (brand unclear)` : 'Unknown Brand';
+  return displayBrand(aiData);
 }
 
 function sizeLabelFromAi(ai: Record<string, unknown>): string | undefined {
@@ -440,7 +431,9 @@ function buildResultFromAI(
   );
   const verdict = deriveVerdict(netProfit, mode);
 
+  const pricing = buildPricingSearch(aiData);
   const flags: string[] = [];
+  if (pricing.brandNeedsCheck) flags.push('CHECK BRAND');
   if (brandConfidence < 0.6) flags.push('LOW CONFIDENCE');
   if (['FADED', 'CRACKED_LOGO', 'STAINS', 'HEAVY_WEAR'].includes(conditionGrade)) flags.push('CONDITION PENALTY');
   if (mode === 'Aggressive') flags.push('HIGH COMPETITION');
@@ -451,6 +444,9 @@ function buildResultFromAI(
   return {
     id: Date.now().toString(),
     brand: brandName,
+    productLine: pricing.productLine || undefined,
+    brandNeedsCheck: pricing.brandNeedsCheck,
+    brandConfidence,
     itemName: itemDesc || brandName,
     category: (brandRow?.category_default as string) ?? 'Clothing',
     condition: conditionLabel,
@@ -555,11 +551,12 @@ function buildPartialIdentifiedFromStreamAnalysis(
     const visionTrendHint = Number(ai.trend_score ?? 5) || 5;
     const colour = (ai.colour as string) ?? '';
     const gender = (ai.gender as string) ?? '';
-    const productLine =
-      [String(ai.sub_brand ?? ''), String(ai.item_type ?? '')].filter(Boolean).join(' · ') || undefined;
+    const pricing = buildPricingSearch(ai);
+    const productLine = pricing.productLine || undefined;
     const itemDesc = [colour, gender, brandName].filter(Boolean).join(' ');
 
     const flags: string[] = [];
+    if (pricing.brandNeedsCheck) flags.push('CHECK BRAND');
     if (brandConfidence < 0.6) flags.push('LOW CONFIDENCE');
     if (['FADED', 'CRACKED_LOGO', 'STAINS', 'HEAVY_WEAR'].includes(conditionGrade)) flags.push('CONDITION PENALTY');
     if (mode === 'Aggressive') flags.push('HIGH COMPETITION');
@@ -571,6 +568,8 @@ function buildPartialIdentifiedFromStreamAnalysis(
       id: `stream-partial-${Date.now()}`,
       brand: brandName,
       productLine,
+      brandNeedsCheck: pricing.brandNeedsCheck,
+      brandConfidence,
       itemName: itemDesc || brandName,
       category,
       condition: conditionLabel,
@@ -608,11 +607,15 @@ function buildPartialIdentifiedFromStreamAnalysis(
   if (['FADED', 'CRACKED_LOGO', 'STAINS', 'HEAVY_WEAR'].includes(conditionGrade)) flags.push('CONDITION PENALTY');
   if (mode === 'Aggressive') flags.push('HIGH COMPETITION');
 
-  const productLine = (data.product_line as string) || undefined;
+  const pricing = buildPricingSearch(data);
+  const productLine = pricing.productLine || (data.product_line as string) || undefined;
+  if (pricing.brandNeedsCheck) flags.push('CHECK BRAND');
   const base: IdentifiedItem = {
     id: `stream-partial-${Date.now()}`,
     brand: brandName,
     productLine,
+    brandNeedsCheck: pricing.brandNeedsCheck,
+    brandConfidence: conf01,
     itemName: productLine || brandName,
     category: 'Clothing',
     condition: conditionLabel,
@@ -647,7 +650,8 @@ function buildResultFromNewAPI(
   imageUrl: string
 ): IdentifiedItem {
   const brandName = displayBrandFromAi(data);
-  const productLine = (data.product_line as string) || '';
+  const pricing = buildPricingSearch(data);
+  const productLine = pricing.productLine || (data.product_line as string) || '';
   const conditionGrade = (data.condition_grade as string) || 'GOOD';
   const cgNorm = String(conditionGrade).toUpperCase();
   const conditionLabel = CONDITION_LABEL[conditionGrade] ?? conditionGrade;
@@ -682,6 +686,7 @@ function buildResultFromNewAPI(
 
   const flags: string[] = [];
   const conf01 = brandConfidence > 1 ? brandConfidence / 100 : brandConfidence;
+  if (pricing.brandNeedsCheck) flags.push('CHECK BRAND');
   if (conf01 < 0.6) flags.push('LOW CONFIDENCE');
   if (['FADED', 'CRACKED_LOGO', 'STAINS', 'HEAVY_WEAR'].includes(conditionGrade)) flags.push('CONDITION PENALTY');
   if (mode === 'Aggressive') flags.push('HIGH COMPETITION');
@@ -694,6 +699,8 @@ function buildResultFromNewAPI(
     id: Date.now().toString(),
     brand: brandName,
     productLine,
+    brandNeedsCheck: pricing.brandNeedsCheck,
+    brandConfidence: conf01,
     itemName: productLine || brandName,
     category: 'Clothing',
     condition: conditionLabel,
@@ -1187,19 +1194,11 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
             setActiveTab('results');
           },
         });
-        setScanStep(3);
-        await new Promise<void>((r) => setTimeout(r, 280));
         setScanStep(4);
-        await new Promise<void>((r) => setTimeout(r, 220));
       } else {
         setPricesLoading(false);
         responseData = (await res.json()) as Record<string, unknown>;
-        setScanStep(2);
-        await new Promise<void>((r) => setTimeout(r, 650));
-        setScanStep(3);
-        await new Promise<void>((r) => setTimeout(r, 900));
         setScanStep(4);
-        await new Promise<void>((r) => setTimeout(r, 650));
       }
 
       const displayImageUrl = resolveScanDisplayImageUrl(responseData, heroPreviewUrl);
@@ -1983,6 +1982,8 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
                   imageUrl={identifiedItem.imageUrl}
                   brand={identifiedItem.brand}
                   productLine={identifiedItem.productLine}
+                  brandNeedsCheck={identifiedItem.brandNeedsCheck}
+                  brandConfidence={identifiedItem.brandConfidence}
                   condition={identifiedItem.condition}
                   verdict={identifiedItem.verdict ?? 'BUY'}
                   resaleValue={identifiedItem.resaleValue ?? 0}
@@ -2426,6 +2427,8 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
                   imageUrl={identifiedItem.imageUrl}
                   brand={identifiedItem.brand}
                   productLine={identifiedItem.productLine}
+                  brandNeedsCheck={identifiedItem.brandNeedsCheck}
+                  brandConfidence={identifiedItem.brandConfidence}
                   condition={identifiedItem.condition}
                   verdict={identifiedItem.verdict ?? 'BUY'}
                   resaleValue={identifiedItem.resaleValue ?? 0}

@@ -39,6 +39,7 @@ export default function PriceTickets({
               {ticket.price == null ? '—' : formatGbp(ticket.price)}
             </p>
             <p className="text-[10px] mt-1">Rail price · about 2 weeks</p>
+            <p className="text-[9px] mt-1">Till id {ticket.id}</p>
             {ticket.sendOnline && <p className="text-xs font-bold mt-1">SEND ONLINE</p>}
             {ticket.giftAid && (
               <p className="text-[10px] mt-1">

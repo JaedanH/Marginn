@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+
 interface ScanProgressProps {
   currentStep: number; // 1 = analysing, 2 = brand, 3 = prices, 4 = profit, 5 = done
 }
@@ -10,6 +12,16 @@ const STEPS = [
 ];
 
 export default function ScanProgress({ currentStep }: ScanProgressProps) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setSeconds((value) => value + 1), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const stage = currentStep <= 1
+    ? 'Reading the photo'
+    : currentStep === 2
+      ? 'Brand read. Checking eBay UK prices'
+      : 'Finishing the estimate';
   // progress bar: each step is 25%
   const progressPct = Math.min(((currentStep - 1) / STEPS.length) * 100, 95);
 
@@ -24,7 +36,7 @@ export default function ScanProgress({ currentStep }: ScanProgressProps) {
           </div>
           <div>
             <p className="text-sm font-bold text-gray-900">Scanning your item</p>
-            <p className="text-xs text-gray-400">Checking live market prices…</p>
+            <p className="text-xs text-gray-400">{stage} · {seconds}s</p>
           </div>
         </div>
 
@@ -101,7 +113,7 @@ export default function ScanProgress({ currentStep }: ScanProgressProps) {
         </div>
 
         <p className="text-xs text-gray-400 text-center mt-6">
-          Scanning Vinted, eBay &amp; Depop in real time
+          eBay UK is checked first. Vinted and Depop are only added when eBay does not have enough listings, so the asking-price estimate is unchanged when eBay already has a sample.
         </p>
       </div>
     </div>

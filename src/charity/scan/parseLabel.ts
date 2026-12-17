@@ -4,6 +4,7 @@
  */
 
 import type { ShopCategory } from '../pricingGuide';
+import { productLineFromText } from '../../../supabase/functions/_shared/brandSearchQuery.ts';
 
 export const BRAND_LEXICON = [
   'nike', 'adidas', 'puma', 'reebok', 'new balance', 'asics', 'converse',
@@ -41,6 +42,10 @@ const ENGLISH_AFTER = new Set(['day', 'between', 'to', 'the', 'time', 'week', 'd
 export interface LabelRead {
   brand: string;
   brandConfidence: number;
+  /** Best lexicon hit even when it is too weak to fill the brand in. */
+  brandGuess: string;
+  brandGuessConfidence: number;
+  productLine: string;
   sizeLabel: string;
   sizeConfidence: number;
   material: string;
@@ -85,7 +90,7 @@ function hasExactSequence(tokens: string[], brandTokens: string[]): boolean {
  * A hit inside a longer word (viscose → cos, nikesize → nike) does not count.
  * Confidence is 0 when the brand is not filled in.
  */
-export function matchBrand(raw: string): { brand: string; confidence: number } {
+export function scoreBrand(raw: string): { brand: string; confidence: number } {
   const tokens = labelTokens(raw);
   let bestBrand = '';
   let best = 0;
@@ -119,19 +124,29 @@ export function matchBrand(raw: string): { brand: string; confidence: number } {
       }
     }
   }
-  if (best < BRAND_ACCEPT_CONFIDENCE) return { brand: '', confidence: 0 };
   return { brand: bestBrand, confidence: best };
+}
+
+/** A brand is returned only at or above BRAND_ACCEPT_CONFIDENCE. Weaker hits stay a guess. */
+export function matchBrand(raw: string): { brand: string; confidence: number } {
+  const found = scoreBrand(raw);
+  if (found.confidence < BRAND_ACCEPT_CONFIDENCE) return { brand: '', confidence: 0 };
+  return found;
 }
 
 export function parseLabelText(raw: string): LabelRead {
   const text = raw.replace(/\s+/g, ' ').trim();
-  const matched = matchBrand(text);
+  const guess = scoreBrand(text);
+  const matched = guess.confidence >= BRAND_ACCEPT_CONFIDENCE ? guess : { brand: '', confidence: 0 };
   const size = matchSize(text);
   const material = matchMaterial(text);
 
   return {
     brand: matched.brand,
     brandConfidence: matched.confidence,
+    brandGuess: guess.brand,
+    brandGuessConfidence: guess.confidence,
+    productLine: productLineFromText(text),
     sizeLabel: size,
     sizeConfidence: size ? 0.8 : 0,
     material,

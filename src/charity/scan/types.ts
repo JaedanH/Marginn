@@ -24,6 +24,7 @@ export interface IdentificationDraft {
   sizeLabel: ScanField<string>;
   condition: ScanField<ShopCondition | null>;
   style: ScanField<string>;
+  productLine: string;
   /** Exact text Tesseract returned, before any brand lexicon. */
   rawOcr: string;
   note: string;
