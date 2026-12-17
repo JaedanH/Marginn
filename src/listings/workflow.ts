@@ -794,6 +794,33 @@ export function applyDetails(listing: WorkflowListing, details: ListingDetails, 
   };
 }
 
+export function assignStrategy(
+  listing: WorkflowListing,
+  strategyId: string,
+  strategies: readonly SellingStrategy[],
+  at: string,
+): Ok<{ listing: WorkflowListing }> | Err {
+  if (listing.status !== 'qc' && listing.status !== 'active') {
+    return { ok: false, error: 'Choose the strategy before the listing is sold or withdrawn.' };
+  }
+  const strategy = strategies.find((row) => row.id === strategyId);
+  if (!strategy) return { ok: false, error: 'Choose a selling strategy.' };
+  return {
+    ok: true,
+    listing: {
+      ...listing,
+      strategyId: strategy.id,
+      specifics: specificsFromStrategy(listing.specifics, strategy),
+      updatedAt: at,
+    },
+  };
+}
+
+export function markSold(listing: WorkflowListing, at: string): Ok<{ listing: WorkflowListing }> | Err {
+  if (listing.status !== 'active') return { ok: false, error: 'Only an active listing can be marked sold.' };
+  return { ok: true, listing: { ...listing, status: 'sold', updatedAt: at } };
+}
+
 export function applyTracking(listing: WorkflowListing, tracking: InternalTracking, at: string): Ok<{ listing: WorkflowListing }> | Err {
   const checked = validateTracking(tracking);
   if (!checked.ok) return checked;

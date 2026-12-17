@@ -6,11 +6,13 @@ import {
   applyExportResult,
   applyTracking,
   approveAndAdvance,
+  assignStrategy,
   builtinStrategies,
   canRetry,
   classifyEbaySell,
   createDraft,
   feedCard,
+  markSold,
   migrationNotice,
   needsAttention,
   qcQueue,
@@ -27,6 +29,7 @@ import {
   validateTracking,
   type WorkflowState,
 } from '../src/listings/workflow.ts';
+import { readFileSync } from 'node:fs';
 
 const NOW = Date.parse('2026-12-17T12:00:00.000Z');
 
@@ -182,7 +185,11 @@ describe('selling strategy templates', () => {
     const withCustom = saveStrategy(state, custom.strategy);
     ok(withCustom.ok);
     if (!withCustom.ok) return;
-    const removed = removeStrategy(withCustom.state, 'strategy-notes');
+    const renamed = saveStrategy(withCustom.state, { ...custom.strategy, name: 'Saturday window' });
+    ok(renamed.ok);
+    if (!renamed.ok) return;
+    equal(renamed.state.strategies.find((row) => row.id === 'strategy-notes')?.name, 'Saturday window');
+    const removed = removeStrategy(renamed.state, 'strategy-notes');
     ok(removed.ok);
     if (!removed.ok) return;
     equal(removed.state.strategies.some((row) => row.id === 'strategy-notes'), false);
@@ -383,5 +390,64 @@ describe('marketplace export status and retry', () => {
   test('the migration notice names the file and does not claim the live database was changed', () => {
     ok(migrationNotice().includes(LISTING_WORKFLOW_MIGRATION));
     ok(migrationNotice().toLowerCase().includes('not in this database'));
+  });
+
+  test('a strategy can be saved on a draft before approval, and only an active listing can be marked sold', () => {
+    const state = shopState();
+    const ralph = state.listings.find((row) => row.id === 'sample-ralph')!;
+    const strategy = state.strategies.find((row) => row.kind === 'reprice_relist')!;
+    const assigned = assignStrategy(ralph, strategy.id, state.strategies, '2026-12-17T12:20:00.000Z');
+    ok(assigned.ok);
+    if (!assigned.ok) return;
+    equal(assigned.listing.status, 'qc');
+    equal(assigned.listing.strategyId, strategy.id);
+    ok(assigned.listing.specifics.duration.includes('30'));
+    const soldTooSoon = markSold(assigned.listing, '2026-12-17T12:21:00.000Z');
+    equal(soldTooSoon.ok, false);
+    const live = state.listings.find((row) => row.id === 'sample-levis')!;
+    const sold = markSold(live, '2026-12-17T12:22:00.000Z');
+    ok(sold.ok);
+    if (!sold.ok) return;
+    equal(sold.listing.status, 'sold');
+    equal(live.status, 'active');
+  });
+
+  test('remote column names in the client match the migration', () => {
+    const sql = readFileSync(new URL('../supabase/migrations/20261217120000_listing_workflow.sql', import.meta.url), 'utf8');
+    const client = readFileSync(new URL('../src/listings/remote.ts', import.meta.url), 'utf8');
+    const columns = [
+      'organisation_id',
+      'shop_id',
+      'title',
+      'description',
+      'price_gbp',
+      'photo_urls',
+      'workflow_status',
+      'cost_gbp',
+      'shelf_location',
+      'batch',
+      'sku',
+      'gift_aid_eligible',
+      'gift_aid_reference',
+      'shop_code',
+      'strategy_id',
+      'marketplace_specifics',
+      'created_by_name',
+      'approved_at',
+      'failure_reason',
+      'external_id',
+      'reprice_every_days',
+      'relist_every_days',
+      'price_step_pct',
+      'builtin',
+    ];
+    for (const column of columns) {
+      ok(sql.includes(column), column);
+      ok(client.includes(column), column);
+    }
+    ok(sql.includes('charity_workflow_listings'));
+    ok(sql.includes('charity_listing_exports'));
+    ok(sql.includes('charity_selling_strategies'));
+    ok(client.includes('charity_listing_exports'));
   });
 });

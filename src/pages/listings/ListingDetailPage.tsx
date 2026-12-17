@@ -8,6 +8,7 @@ import {
   SOURCE_OPTIONS,
   emptyTracking,
   qcRow,
+  specificsFromStrategy,
   strategySummary,
   type InternalTracking,
   type MarketplaceId,
@@ -58,25 +59,31 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
   const saveDetails = async () => {
     if (!listing) return;
     setBusy(true);
-    const result = await workflow.saveDetails(listing.id, {
-      title,
-      description,
-      priceGbp: Number(price),
-      specifics,
-    });
-    setBusy(false);
-    setError(result.ok ? null : result.error);
-    setNote(result.ok ? 'Listing details saved.' : null);
+    try {
+      const result = await workflow.saveDetails(listing.id, {
+        title,
+        description,
+        priceGbp: Number(price),
+        specifics,
+      });
+      setError(result.ok ? null : result.error);
+      setNote(result.ok ? 'Listing details saved.' : null);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const saveTracking = async (event: FormEvent) => {
     event.preventDefault();
     if (!listing) return;
     setBusy(true);
-    const result = await workflow.saveTracking(listing.id, tracking);
-    setBusy(false);
-    setError(result.ok ? null : result.error);
-    setNote(result.ok ? 'Internal fields saved.' : null);
+    try {
+      const result = await workflow.saveTracking(listing.id, tracking);
+      setError(result.ok ? null : result.error);
+      setNote(result.ok ? 'Internal fields saved.' : null);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const toggleMarketplace = async (marketplace: MarketplaceId) => {
@@ -85,36 +92,72 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
     if (next.has(marketplace)) next.delete(marketplace);
     else next.add(marketplace);
     setBusy(true);
-    const result = await workflow.setMarketplaces(listing.id, [...next] as MarketplaceId[]);
-    setBusy(false);
-    setError(result.ok ? null : result.error);
+    try {
+      const result = await workflow.setMarketplaces(listing.id, [...next] as MarketplaceId[]);
+      setError(result.ok ? null : result.error);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const retry = async (marketplace: MarketplaceId) => {
     if (!listing) return;
     setBusy(true);
-    const result = await workflow.retryExport(listing.id, marketplace);
-    setBusy(false);
-    setError(result.ok ? null : result.error);
-    setNote(result.ok ? 'Export updated.' : null);
+    try {
+      const result = await workflow.retryExport(listing.id, marketplace);
+      setError(result.ok ? null : result.error);
+      setNote(result.ok ? 'Export updated.' : null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onStrategy = async (nextId: string) => {
+    setStrategyId(nextId);
+    const chosen = workflow.strategies.find((row) => row.id === nextId);
+    if (chosen) setSpecifics((current) => specificsFromStrategy(current, chosen));
+    if (!listing || !nextId) return;
+    setBusy(true);
+    try {
+      const result = await workflow.assignStrategy(listing.id, nextId);
+      setError(result.ok ? null : result.error);
+      setNote(result.ok ? 'Strategy saved on this listing.' : null);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const approve = async () => {
     if (!listing) return;
     setBusy(true);
-    const result = await workflow.approve(listing.id, strategyId);
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      setNote(null);
-      return;
+    try {
+      const result = await workflow.approve(listing.id, strategyId);
+      if (!result.ok) {
+        setError(result.error);
+        setNote(null);
+        return;
+      }
+      if (fromQueue) {
+        navigate(result.nextId ? `/shop/qc/${result.nextId}` : '/shop/qc');
+        return;
+      }
+      setNote('Approved. The listing is Active.');
+      setError(null);
+    } finally {
+      setBusy(false);
     }
-    if (fromQueue) {
-      navigate(result.nextId ? `/shop/qc/${result.nextId}` : '/shop/qc');
-      return;
+  };
+
+  const sell = async () => {
+    if (!listing) return;
+    setBusy(true);
+    try {
+      const result = await workflow.markSold(listing.id);
+      setError(result.ok ? null : result.error);
+      setNote(result.ok ? 'Marked sold.' : null);
+    } finally {
+      setBusy(false);
     }
-    setNote('Approved. The listing is Active.');
-    setError(null);
   };
 
   return (
@@ -183,7 +226,7 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
               </div>
               <label className="mt-3 block text-sm font-medium text-stone-700">
                 Preset
-                <select className="field-input" value={strategyId} onChange={(event) => setStrategyId(event.target.value)}>
+                <select className="field-input" data-testid="strategy-select" value={strategyId} onChange={(event) => void onStrategy(event.target.value)}>
                   <option value="">Choose a strategy</option>
                   {workflow.strategies.map((row) => (
                     <option key={row.id} value={row.id}>{row.name}</option>
@@ -192,7 +235,7 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
               </label>
               {strategy && <p className="mt-2 text-sm text-stone-600">{strategySummary(strategy)}</p>}
               <p className="mt-2 text-xs text-stone-500">
-                The plan is saved on the listing. Marginn only exports through an official API, and it does not relist on a marketplace that is not connected.
+                Choosing a preset saves it on this listing. A reprice plan is the schedule the shop wants to follow. Marginn does not change the price on a timer, and it does not relist on a marketplace that is not connected.
               </p>
             </section>
 
@@ -215,10 +258,10 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
                 Source
                 <select
                   className="field-input"
-                  value={(SOURCE_OPTIONS as readonly string[]).includes(tracking.source) && tracking.source !== 'Other' ? tracking.source : 'Other'}
+                  value={(SOURCE_OPTIONS as readonly string[]).includes(tracking.source) ? tracking.source : (tracking.source ? 'Other' : '')}
                   onChange={(event) => setTracking((current) => ({
                     ...current,
-                    source: event.target.value === 'Other' ? '' : event.target.value,
+                    source: event.target.value === 'Other' ? 'Other' : event.target.value,
                   }))}
                 >
                   <option value="">Not set</option>
@@ -226,7 +269,7 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
                 </select>
               </label>
             </div>
-            {(tracking.source === '' || tracking.source === 'Other' || !(SOURCE_OPTIONS as readonly string[]).includes(tracking.source)) && (
+            {(tracking.source === 'Other' || (tracking.source !== '' && !(SOURCE_OPTIONS as readonly string[]).includes(tracking.source))) && (
               <label className="block text-sm font-medium text-stone-700">
                 Source name
                 <input className="field-input" value={tracking.source === 'Other' ? '' : tracking.source} onChange={(event) => setTracking((current) => ({ ...current, source: event.target.value }))} />
@@ -257,6 +300,12 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
               <p className="text-xs text-stone-500">Gift Aid here is the shop’s own flag and reference. It is not an HMRC submission.</p>
               <button type="submit" className="btn-secondary w-full" disabled={busy}>Save internal fields</button>
             </form>
+
+            {listing.status === 'active' && (
+              <button type="button" className="btn-secondary w-full" data-testid="mark-sold" disabled={busy} onClick={() => void sell()}>
+                Mark sold
+              </button>
+            )}
 
             <section id="exports" className="rounded-[24px] bg-white p-4 shadow-card" data-testid="export-retry">
               <h2 className="font-semibold text-[#122b1e]">Marketplaces</h2>

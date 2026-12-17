@@ -10,7 +10,9 @@ import {
   applyExportResult,
   applyTracking,
   approveAndAdvance,
+  assignStrategy,
   createDraft,
+  markSold,
   migrationNotice,
   needsAttention,
   practiceNotice,
@@ -60,6 +62,7 @@ export function useListingWorkflow() {
       if (workspace.mode !== 'remote' || !workspace.organisation || !workspace.activeShop) {
         const local = loadLocal(organisationId, shopId);
         if (cancel) return;
+        saveLocal(shopId, local);
         setState(local);
         setSource('local');
         setNotice(workspace.mode === 'offline' ? migrationNotice() : practiceNotice());
@@ -75,6 +78,7 @@ export function useListingWorkflow() {
       } catch (err) {
         if (cancel) return;
         const local = loadLocal(workspace.organisation.id, workspace.activeShop.id);
+        saveLocal(workspace.activeShop.id, local);
         setState(local);
         setSource('local');
         setNotice(schemaMissing(asSchemaError(err)) ? migrationNotice() : `${errorText(err)} Listings stay on this browser.`);
@@ -161,12 +165,37 @@ export function useListingWorkflow() {
   const retryExport = useCallback(async (id: string, marketplace: MarketplaceId) => {
     const listing = stateRef.current.listings.find((row) => row.id === id);
     if (!listing) return { ok: false as const, error: 'Listing not found.' };
-    const attempt = await attemptExport(listing, marketplace);
+    let attempt;
+    try {
+      attempt = await attemptExport(listing, marketplace);
+    } catch (err) {
+      attempt = {
+        status: 'failed' as const,
+        failureReason: `${errorText(err)} Nothing was published and nothing was scraped.`,
+        externalId: null,
+      };
+    }
     const at = new Date().toISOString();
     const result = withListing(stateRef.current, id, (current) => applyExportResult(current, marketplace, attempt, at));
     if (!result.ok) return result;
     const error = await persistListing(result.listing, result.state);
     return error ? { ok: false as const, error } : { ok: true as const, listing: result.listing };
+  }, [persistListing]);
+
+  const assignListingStrategy = useCallback(async (id: string, strategyId: string) => {
+    const at = new Date().toISOString();
+    const result = withListing(stateRef.current, id, (listing) => assignStrategy(listing, strategyId, stateRef.current.strategies, at));
+    if (!result.ok) return result;
+    const error = await persistListing(result.listing, result.state);
+    return error ? { ok: false as const, error } : { ok: true as const };
+  }, [persistListing]);
+
+  const sellListing = useCallback(async (id: string) => {
+    const at = new Date().toISOString();
+    const result = withListing(stateRef.current, id, (listing) => markSold(listing, at));
+    if (!result.ok) return result;
+    const error = await persistListing(result.listing, result.state);
+    return error ? { ok: false as const, error } : { ok: true as const };
   }, [persistListing]);
 
   const approve = useCallback(async (id: string, strategyId: string) => {
@@ -237,6 +266,8 @@ export function useListingWorkflow() {
     saveTracking,
     setMarketplaces,
     retryExport,
+    assignStrategy: assignListingStrategy,
+    markSold: sellListing,
     approve,
     saveStrategy: saveStrategyRow,
     deleteStrategy,

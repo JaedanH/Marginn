@@ -16,37 +16,64 @@ const EMPTY = {
 export default function StrategiesPage() {
   const workflow = useListingWorkflow();
   const [form, setForm] = useState(EMPTY);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
-    const result = await workflow.saveStrategy({
-      id: crypto.randomUUID(),
-      organisationId: workflow.organisationId,
-      name: form.name,
-      kind: form.kind,
-      repriceEveryDays: form.kind === 'reprice_relist' ? Number(form.repriceEveryDays) : null,
-      relistEveryDays: form.kind === 'reprice_relist' ? Number(form.relistEveryDays) : null,
-      priceStepPct: form.kind === 'reprice_relist' ? Number(form.priceStepPct) : null,
-      notes: form.notes,
-      builtin: false,
-    });
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      return;
+    try {
+      const result = await workflow.saveStrategy({
+        id: editingId ?? crypto.randomUUID(),
+        organisationId: workflow.organisationId,
+        name: form.name,
+        kind: form.kind,
+        repriceEveryDays: form.kind === 'reprice_relist' ? Number(form.repriceEveryDays) : null,
+        relistEveryDays: form.kind === 'reprice_relist' ? Number(form.relistEveryDays) : null,
+        priceStepPct: form.kind === 'reprice_relist' ? Number(form.priceStepPct) : null,
+        notes: form.notes,
+        builtin: false,
+      });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setError(null);
+      setForm(EMPTY);
+      setEditingId(null);
+    } finally {
+      setBusy(false);
     }
-    setError(null);
-    setForm(EMPTY);
   };
 
   const remove = async (id: string) => {
     setBusy(true);
-    const result = await workflow.deleteStrategy(id);
-    setBusy(false);
-    if (!result.ok) setError(result.error);
+    try {
+      const result = await workflow.deleteStrategy(id);
+      if (!result.ok) setError(result.error);
+      else if (editingId === id) {
+        setEditingId(null);
+        setForm(EMPTY);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const edit = (id: string) => {
+    const strategy = workflow.strategies.find((row) => row.id === id);
+    if (!strategy || strategy.builtin) return;
+    setEditingId(strategy.id);
+    setForm({
+      name: strategy.name,
+      kind: strategy.kind,
+      repriceEveryDays: String(strategy.repriceEveryDays ?? 7),
+      relistEveryDays: String(strategy.relistEveryDays ?? 30),
+      priceStepPct: String(strategy.priceStepPct ?? 10),
+      notes: strategy.notes,
+    });
+    setError(null);
   };
 
   return (
@@ -57,7 +84,7 @@ export default function StrategiesPage() {
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#2d5a40]">Selling</p>
           <h1 className="mt-1 text-3xl font-bold tracking-tight text-[#122b1e]">Strategy templates</h1>
           <p className="mt-2 text-sm text-stone-600">
-            Assign a preset before you approve a draft. Built-in plans stay in the list. Cadences are recorded on the listing.
+            Assign a preset before you approve a draft. Built-in presets stay as they are and can be selected on a listing. A reprice cadence is saved on the listing. Marginn does not change the price on a timer.
           </p>
         </div>
 
@@ -72,9 +99,14 @@ export default function StrategiesPage() {
                 {strategy.builtin ? (
                   <span className="rounded-full bg-[#e8f2ec] px-2.5 py-1 text-xs font-semibold text-[#1a3d2b]">Preset</span>
                 ) : (
-                  <button type="button" className="text-sm font-semibold text-[#122b1e]" disabled={busy} onClick={() => void remove(strategy.id)}>
-                    Remove
-                  </button>
+                  <span className="flex gap-3">
+                    <button type="button" className="text-sm font-semibold text-[#1a3d2b]" disabled={busy} onClick={() => edit(strategy.id)}>
+                      Edit
+                    </button>
+                    <button type="button" className="text-sm font-semibold text-[#122b1e]" disabled={busy} onClick={() => void remove(strategy.id)}>
+                      Remove
+                    </button>
+                  </span>
                 )}
               </div>
             </li>
@@ -82,7 +114,7 @@ export default function StrategiesPage() {
         </ul>
 
         <form className="space-y-3 rounded-[24px] bg-white p-4 shadow-card" onSubmit={(event) => void submit(event)}>
-          <h2 className="font-semibold text-[#122b1e]">New strategy</h2>
+          <h2 className="font-semibold text-[#122b1e]">{editingId ? 'Edit strategy' : 'New strategy'}</h2>
           <label className="block text-sm font-medium text-stone-700">
             Name
             <input className="field-input" value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} required />
@@ -111,7 +143,7 @@ export default function StrategiesPage() {
             <textarea className="field-input min-h-24" value={form.notes} onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))} />
           </label>
           {error && <p className="text-sm text-[#122b1e]" role="alert">{error}</p>}
-          <button type="submit" className="btn-primary w-full" disabled={busy}>Save strategy</button>
+          <button type="submit" className="btn-primary w-full" disabled={busy}>{editingId ? 'Save changes' : 'Save strategy'}</button>
         </form>
       </div>
     </CharityShell>

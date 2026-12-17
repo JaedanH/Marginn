@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, ClipboardCheck, Plus } from 'lucide-react';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
-import { feedCard } from '../../listings/workflow';
+import { feedCard, type MarketplaceId } from '../../listings/workflow';
 import StatusBadge, { Thumb } from './StatusBadge';
 
 export default function ListingHomePanel() {
@@ -13,22 +13,39 @@ export default function ListingHomePanel() {
   const [brand, setBrand] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [retrying, setRetrying] = useState<string | null>(null);
+  const [retryNote, setRetryNote] = useState<string | null>(null);
   const firstFailure = workflow.attention.failures[0];
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
-    const result = await workflow.createDraft({ title, priceGbp: Number(price), brand });
-    setSaving(false);
-    if (!result.ok) {
-      setFormError(result.error);
-      return;
+    try {
+      const result = await workflow.createDraft({ title, priceGbp: Number(price), brand });
+      if (!result.ok) {
+        setFormError(result.error);
+        return;
+      }
+      setFormError(null);
+      setTitle('');
+      setPrice('');
+      setBrand('');
+      setOpen(false);
+    } finally {
+      setSaving(false);
     }
-    setFormError(null);
-    setTitle('');
-    setPrice('');
-    setBrand('');
-    setOpen(false);
+  };
+
+  const retryFailure = async (listingId: string, marketplace: MarketplaceId) => {
+    const key = `${listingId}:${marketplace}`;
+    setRetrying(key);
+    try {
+      const result = await workflow.retryExport(listingId, marketplace);
+      setRetryNote(result.ok ? 'Export updated.' : result.error);
+      setFormError(null);
+    } finally {
+      setRetrying(null);
+    }
   };
 
   if (!workflow.ready) {
@@ -86,25 +103,40 @@ export default function ListingHomePanel() {
           {workflow.attention.failures.length === 0 ? (
             <p className="mt-4 text-sm text-stone-500">No exports need a retry.</p>
           ) : (
-            <ul className="mt-3 space-y-2">
-              {workflow.attention.failures.slice(0, 3).map((failure) => (
-                <li key={`${failure.listingId}-${failure.marketplace}`} className="flex gap-2 text-sm text-stone-700">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#1a3d2b]" aria-hidden="true" />
-                  <span>
-                    <span className="font-semibold text-[#122b1e]">{failure.title}</span>
-                    {' · '}
-                    {failure.marketplaceLabel}
-                    {failure.status === 'not_connected' ? ' · connection required' : ' · failed'}
-                  </span>
-                </li>
-              ))}
+            <ul className="mt-3 space-y-3">
+              {workflow.attention.failures.slice(0, 3).map((failure) => {
+                const key = `${failure.listingId}-${failure.marketplace}`;
+                return (
+                  <li key={key} className="flex items-start justify-between gap-2 text-sm text-stone-700">
+                    <span className="flex gap-2">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#1a3d2b]" aria-hidden="true" />
+                      <span>
+                        <span className="font-semibold text-[#122b1e]">{failure.title}</span>
+                        {' · '}
+                        {failure.marketplaceLabel}
+                        {failure.status === 'not_connected' ? ' · connection required' : ' · failed'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 rounded-full bg-[#1a3d2b] px-3 py-1 text-xs font-semibold text-white disabled:opacity-40"
+                      data-testid={`retry-${failure.listingId}-${failure.marketplace}`}
+                      disabled={retrying !== null}
+                      onClick={() => void retryFailure(failure.listingId, failure.marketplace)}
+                    >
+                      {retrying === `${failure.listingId}:${failure.marketplace}` ? 'Retrying…' : 'Retry'}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
+          {retryNote && <p className="mt-3 text-sm text-[#122b1e]" role="status">{retryNote}</p>}
           <Link
             to={firstFailure ? `/shop/listings/${firstFailure.listingId}#exports` : '/shop/qc'}
             className="btn-secondary mt-4 w-full"
           >
-            {firstFailure ? 'Review / Retry' : 'Review'}
+            Review
           </Link>
         </article>
       </div>
