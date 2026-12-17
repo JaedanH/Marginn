@@ -52,8 +52,11 @@ serve(async (req) => {
   if (!clientId || !clientSecret || !refresh) {
     return jsonResponse(req, {
       mode: isSandbox ? "sandbox" : "production",
+      configured: false,
       published: false,
+      ended: false,
       listingId: "",
+      orders: [],
       note: "eBay sandbox is not connected. Set EBAY_CLIENT_ID, EBAY_CLIENT_SECRET and a sandbox EBAY_REFRESH_TOKEN. Nothing was published and nothing was scraped.",
     }, 200);
   }
@@ -79,7 +82,7 @@ serve(async (req) => {
     return jsonResponse(req, { mode: "sandbox", published: false, listingId: "", note: "No access token." }, 200);
   }
 
-  let body: { action?: string; title?: string; description?: string; priceGbp?: number; offerId?: string };
+  let body: { action?: string; title?: string; description?: string; priceGbp?: number; offerId?: string; externalId?: string; sku?: string };
   try {
     body = await req.json();
   } catch {
@@ -88,14 +91,50 @@ serve(async (req) => {
 
   const host = apiHost(isSandbox);
   const auth = { Authorization: `Bearer ${token.access_token}`, "Content-Type": "application/json", "Content-Language": "en-GB" };
+  const offerId = body.offerId || body.externalId || "";
 
-  if (body.action === "withdraw" && body.offerId) {
-    const withdrawn = await fetch(`${host}/sell/inventory/v1/offer/${body.offerId}/withdraw`, { method: "POST", headers: auth });
+  if ((body.action === "withdraw" || body.action === "end") && offerId) {
+    const withdrawn = await fetch(`${host}/sell/inventory/v1/offer/${encodeURIComponent(offerId)}/withdraw`, { method: "POST", headers: auth });
     return jsonResponse(req, {
       mode: isSandbox ? "sandbox" : "production",
+      configured: true,
       published: false,
+      ended: withdrawn.ok,
       listingId: "",
-      note: withdrawn.ok ? "Offer withdrawn on eBay." : `Withdraw failed (${withdrawn.status}).`,
+      orders: [],
+      note: withdrawn.ok ? "Offer ended on eBay." : `eBay did not end the offer (${withdrawn.status}). Nothing was scraped.`,
+    }, 200);
+  }
+
+  if (body.action === "orders") {
+    const ordersRes = await fetch(`${host}/sell/fulfillment/v1/order?limit=25`, {
+      headers: { Authorization: `Bearer ${token.access_token}` },
+    });
+    if (!ordersRes.ok) {
+      return jsonResponse(req, {
+        mode: isSandbox ? "sandbox" : "production",
+        configured: true,
+        published: false,
+        ended: false,
+        orders: [],
+        note: `eBay order sync failed (${ordersRes.status}). Nothing was scraped.`,
+      }, 200);
+    }
+    const payload = await ordersRes.json() as {
+      orders?: Array<{ orderId?: string; lineItems?: Array<{ sku?: string }> }>;
+    };
+    const orders = (payload.orders ?? []).flatMap((order) =>
+      (order.lineItems ?? [])
+        .filter((line) => line.sku && order.orderId)
+        .map((line) => ({ orderId: order.orderId as string, sku: line.sku as string }))
+    );
+    return jsonResponse(req, {
+      mode: isSandbox ? "sandbox" : "production",
+      configured: true,
+      published: false,
+      ended: false,
+      orders,
+      note: orders.length === 0 ? "No eBay orders with a SKU were returned." : "eBay sold orders were read from the Sell Fulfillment API.",
     }, 200);
   }
 

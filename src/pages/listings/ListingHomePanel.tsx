@@ -36,12 +36,14 @@ export default function ListingHomePanel() {
     }
   };
 
-  const retryFailure = async (listingId: string, marketplace: MarketplaceId) => {
+  const retryFailure = async (listingId: string, marketplace: MarketplaceId, kind: 'export' | 'delist') => {
     const key = `${listingId}:${marketplace}`;
     setRetrying(key);
     try {
-      const result = await workflow.retryExport(listingId, marketplace);
-      setRetryNote(result.ok ? 'Export updated.' : result.error);
+      const result = kind === 'delist'
+        ? await workflow.retryDelist(listingId, marketplace)
+        : await workflow.retryExport(listingId, marketplace);
+      setRetryNote(result.ok ? (kind === 'delist' ? 'Delist updated.' : 'Export updated.') : result.error);
       setFormError(null);
     } finally {
       setRetrying(null);
@@ -57,7 +59,7 @@ export default function ListingHomePanel() {
   }
 
   return (
-    <section id="listings" className="space-y-4" data-testid="listing-home">
+    <section id="listings" className="scroll-mt-28 space-y-4" data-testid="listing-home">
       {workflow.notice && (
         <p className="rounded-[24px] border border-[#d0e5d8] bg-[#e8f2ec] px-4 py-3 text-sm text-[#122b1e]" role="status">
           {workflow.notice}
@@ -114,7 +116,9 @@ export default function ListingHomePanel() {
                         <span className="font-semibold text-[#122b1e]">{failure.title}</span>
                         {' · '}
                         {failure.marketplaceLabel}
-                        {failure.status === 'not_connected' ? ' · connection required' : ' · failed'}
+                        {failure.kind === 'delist'
+                          ? (failure.status === 'manual_reminder' ? ' · delist yourself' : ' · delist failed')
+                          : failure.status === 'not_connected' ? ' · connection required' : ' · failed'}
                       </span>
                     </span>
                     <button
@@ -122,7 +126,7 @@ export default function ListingHomePanel() {
                       className="shrink-0 rounded-full bg-[#1a3d2b] px-3 py-1 text-xs font-semibold text-white disabled:opacity-40"
                       data-testid={`retry-${failure.listingId}-${failure.marketplace}`}
                       disabled={retrying !== null}
-                      onClick={() => void retryFailure(failure.listingId, failure.marketplace)}
+                      onClick={() => void retryFailure(failure.listingId, failure.marketplace, failure.kind)}
                     >
                       {retrying === `${failure.listingId}:${failure.marketplace}` ? 'Retrying…' : 'Retry'}
                     </button>
@@ -142,10 +146,7 @@ export default function ListingHomePanel() {
       </div>
 
       <div data-testid="recent-listings">
-        <div className="flex items-end justify-between gap-3">
-          <h2 className="text-lg font-bold text-[#122b1e]">Recent listings</h2>
-          <Link to="/shop/strategies" className="text-sm font-semibold text-[#1a3d2b]">Strategies</Link>
-        </div>
+        <h2 className="text-lg font-bold text-[#122b1e]">Recent listings</h2>
         {workflow.recent.length === 0 ? (
           <p className="mt-3 rounded-[24px] border border-dashed border-[#a3cbb3] bg-white px-4 py-8 text-center text-sm text-stone-600">
             No listings yet. Add a draft and it will show up here with its status.

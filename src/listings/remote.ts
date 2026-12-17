@@ -37,6 +37,7 @@ function exportsOf(value: unknown): ListingExport[] {
     if (
       marketplace !== 'ebay' && marketplace !== 'vinted' && marketplace !== 'depop'
       && marketplace !== 'etsy' && marketplace !== 'facebook'
+      && marketplace !== 'shopify' && marketplace !== 'tiktok'
     ) continue;
     if (status !== 'pending' && status !== 'exported' && status !== 'failed' && status !== 'not_connected') continue;
     rows.push({

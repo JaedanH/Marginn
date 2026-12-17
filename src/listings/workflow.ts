@@ -15,7 +15,7 @@ export const STATUS_LABEL: Record<WorkflowStatus, string> = {
   withdrawn: 'Withdrawn',
 };
 
-export const MARKETPLACES = ['ebay', 'vinted', 'depop', 'etsy', 'facebook'] as const;
+export const MARKETPLACES = ['ebay', 'vinted', 'depop', 'etsy', 'facebook', 'shopify', 'tiktok'] as const;
 export type MarketplaceId = (typeof MARKETPLACES)[number];
 
 export const MARKETPLACE_LABEL: Record<MarketplaceId, string> = {
@@ -24,7 +24,15 @@ export const MARKETPLACE_LABEL: Record<MarketplaceId, string> = {
   depop: 'Depop',
   etsy: 'Etsy',
   facebook: 'Facebook Marketplace',
+  shopify: 'Shopify',
+  tiktok: 'TikTok Shop',
 };
+
+/** Official self-serve listing APIs. Everything else is partner-gated. */
+export function channelAccess(marketplace: MarketplaceId): 'official' | 'partner' {
+  if (marketplace === 'ebay' || marketplace === 'shopify' || marketplace === 'etsy') return 'official';
+  return 'partner';
+}
 
 export const EXPORT_STATUSES = ['pending', 'exported', 'failed', 'not_connected'] as const;
 export type ExportStatus = (typeof EXPORT_STATUSES)[number];
@@ -74,6 +82,25 @@ export interface ListingExport {
   updatedAt: string;
 }
 
+export interface DelistRecord {
+  id: string;
+  marketplace: MarketplaceId;
+  externalId: string | null;
+  status: 'delisted' | 'failed' | 'manual_reminder';
+  detail: string;
+  at: string;
+}
+
+export interface PriceEvent {
+  id: string;
+  at: string;
+  kind: 'price_drop' | 'held_at_floor' | 'relist';
+  previousGbp: number;
+  nextGbp: number;
+  floorGbp: number;
+  detail: string;
+}
+
 export interface WorkflowListing {
   id: string;
   organisationId: string;
@@ -93,6 +120,12 @@ export interface WorkflowListing {
   /** Practice samples only. Never written to Supabase. */
   sample?: boolean;
   exports: ListingExport[];
+  /** Blank uses cost, or £0.01 when cost is blank. The schedule never goes under this. */
+  floorPriceGbp?: number | null;
+  lastRepriceAt?: string | null;
+  lastRelistAt?: string | null;
+  delists?: DelistRecord[];
+  priceEvents?: PriceEvent[];
 }
 
 export interface WorkflowState {
@@ -180,7 +213,7 @@ export function builtinStrategies(organisationId: string): SellingStrategy[] {
       repriceEveryDays: 7,
       relistEveryDays: 30,
       priceStepPct: 10,
-      notes: 'Plan: reduce the price every 7 days and relist every 30 days. Marginn records the plan. It does not relist on a marketplace that has no official connection.',
+      notes: 'Reduce the price every 7 days, never below the floor price, and relist every 30 days on eBay, Shopify, and Etsy when those official APIs are connected. Partner marketplaces stay assisted.',
       builtin: true,
     },
     {
@@ -344,6 +377,7 @@ export function sampleWorkflow(input: { organisationId: string; shopId: string; 
       title: "Levi's 501 jeans",
       description: 'Straight jeans, W32 L32. Live on eBay sandbox.',
       priceGbp: 22,
+      floorPriceGbp: 15,
       photoUrls: [swatch("501", '#122b1e')],
       status: 'active',
       tracking: {
@@ -357,13 +391,15 @@ export function sampleWorkflow(input: { organisationId: string; shopId: string; 
         shopCode: 'BRI-01',
       },
       specifics: { category: 'Jeans', condition: 'Good', size: 'W32 L32', brand: "Levi's", format: 'Buy It Now', duration: 'GTC' },
-      strategyId: bin,
+      strategyId: strategies[1]?.id ?? bin,
       createdByName: 'Amina Shah',
       createdAt: at(3 * 86400000),
-      updatedAt: at(2 * 86400000),
-      approvedAt: at(2 * 86400000),
+      updatedAt: at(10 * 86400000),
+      approvedAt: at(10 * 86400000),
       exports: [
         { marketplace: 'ebay', status: 'exported', failureReason: null, externalId: 'sandbox-1001', updatedAt: at(2 * 86400000) },
+        { marketplace: 'shopify', status: 'exported', failureReason: null, externalId: 'shopify-9001', updatedAt: at(2 * 86400000) },
+        { marketplace: 'vinted', status: 'exported', failureReason: null, externalId: 'manual', updatedAt: at(2 * 86400000) },
       ],
     },
     {
@@ -423,7 +459,8 @@ export interface FailureSummary {
   marketplace: MarketplaceId;
   marketplaceLabel: string;
   reason: string;
-  status: 'failed' | 'not_connected';
+  status: 'failed' | 'not_connected' | 'manual_reminder';
+  kind: 'export' | 'delist';
 }
 
 export interface AttentionSummary {
@@ -447,6 +484,21 @@ export function needsAttention(listings: WorkflowListing[]): AttentionSummary {
         marketplaceLabel: MARKETPLACE_LABEL[row.marketplace],
         reason: row.failureReason,
         status: row.status,
+        kind: 'export',
+      });
+    }
+    const latest = new Map<MarketplaceId, NonNullable<WorkflowListing['delists']>[number]>();
+    for (const row of listing.delists ?? []) latest.set(row.marketplace, row);
+    for (const row of latest.values()) {
+      if (row.status !== 'failed' && row.status !== 'manual_reminder') continue;
+      failures.push({
+        listingId: listing.id,
+        title: listing.title,
+        marketplace: row.marketplace,
+        marketplaceLabel: MARKETPLACE_LABEL[row.marketplace],
+        reason: row.detail,
+        status: row.status === 'failed' ? 'failed' : 'manual_reminder',
+        kind: 'delist',
       });
     }
   }
@@ -458,7 +510,7 @@ export function needsAttention(listings: WorkflowListing[]): AttentionSummary {
       photoUrl: row.photoUrls[0] ?? null,
     })),
     failureCount: failures.length,
-    failures: failures.slice(0, 4),
+    failures: failures.slice(0, 8),
   };
 }
 
@@ -503,7 +555,11 @@ export function qcRow(listing: WorkflowListing, nowMs: number): QcRowModel {
 }
 
 export function unconnectedReason(marketplace: MarketplaceId): string {
-  return `${MARKETPLACE_LABEL[marketplace]} has no official API connected in Marginn. The export stays queued. Nothing was posted and nothing was scraped.`;
+  const label = MARKETPLACE_LABEL[marketplace];
+  if (channelAccess(marketplace) === 'official') {
+    return `${label} official API is not connected for this shop. The export stays queued. Nothing was posted and nothing was scraped.`;
+  }
+  return `${label} has no open self-serve listing API. It needs a partner API. Use Assisted Export to copy the listing. Nothing was posted and nothing was scraped.`;
 }
 
 export function classifyEbaySell(outcome: EbaySellOutcome): AdapterResult {
