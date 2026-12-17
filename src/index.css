@@ -73,6 +73,27 @@
   .btn-secondary:disabled {
     opacity: 0.4;
   }
+
+  .sku-label {
+    border: 1px solid #d0e5d8;
+    border-radius: 16px;
+    padding: 8px;
+  }
+
+  .sku-label svg {
+    display: block;
+    max-width: 100%;
+    height: auto;
+  }
+
+  .sku-thermal {
+    width: 57mm;
+    min-height: 32mm;
+  }
+
+  .sku-a4 {
+    min-height: 38mm;
+  }
 }
 
 @media print {
@@ -83,6 +104,8 @@
   #price-tickets,
   #price-tickets *,
   #postage-label,
+  #sku-labels,
+  #sku-labels *,
   #postage-label * {
     visibility: visible;
   }
@@ -107,6 +130,28 @@
     min-height: 6in !important;
     box-shadow: none !important;
     background: white;
+  }
+
+  #sku-labels {
+    display: block !important;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: white;
+  }
+
+  .sku-thermal {
+    width: 57mm;
+    height: 32mm;
+    overflow: hidden;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .sku-a4 {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 
   .price-ticket {

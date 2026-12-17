@@ -40,6 +40,7 @@ import type { OnlineReason, OnlineValueSource } from '../../charity/priceAdvice'
 import type { MediaRailDraft } from '../../charity/scan/mediaPricing';
 import { downloadCsv, pricedItemsToCsv } from '../../charity/csv';
 import { loadPractice, updatePractice, type PracticeItem } from '../../charity/practiceStore';
+import ListingHomePanel from '../listings/ListingHomePanel';
 
 interface BagItem extends PriceTicket {
   low: number | null;
@@ -553,7 +554,10 @@ export default function FloorPage() {
   return (
     <CharityShell notice={workspace.notice}>
       <PriceTickets tickets={printJob ?? []} shopName={shopName} />
-      <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
+      <div className="mb-8">
+        <ListingHomePanel />
+      </div>
+      <div id="scan" className="mb-4 flex scroll-mt-28 flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-600">Pricing floor</p>
           <h1 className="mt-1 text-3xl font-bold tracking-tight">{shopName}</h1>

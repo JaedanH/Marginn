@@ -9,6 +9,13 @@ import CharityHistoryPage from '../pages/charity/HistoryPage';
 import CharityShopsPage from '../pages/charity/ShopsPage';
 import CharityTeamPage from '../pages/charity/TeamPage';
 import CharitySetupPage from '../pages/charity/SetupPage';
+import QcQueuePage from '../pages/listings/QcQueuePage';
+import ListingDetailPage from '../pages/listings/ListingDetailPage';
+import StrategiesPage from '../pages/listings/StrategiesPage';
+import ChannelsPage from '../pages/listings/ChannelsPage';
+import BulkUploadPage from '../pages/listings/BulkUploadPage';
+import LabelsPage from '../pages/listings/LabelsPage';
+import HqPage from '../pages/listings/HqPage';
 import DashboardPage from '../pages/dashboard/page';
 import HistoryPage from '../pages/dashboard/history/page';
 import DashboardPricingPage from '../pages/dashboard/pricing/page';
@@ -90,6 +97,14 @@ const routes: RouteObject[] = [
       { path: '/browse/:itemId', element: <BrowseItemPage /> },
       { path: '/reseller-pro', element: <ResellerProPage /> },
       { path: '/shop', element: <FloorPage /> },
+      { path: '/shop/qc', element: <QcQueuePage /> },
+      { path: '/shop/qc/:listingId', element: <ListingDetailPage fromQueue /> },
+      { path: '/shop/listings/:listingId', element: <ListingDetailPage /> },
+      { path: '/shop/strategies', element: <StrategiesPage /> },
+      { path: '/shop/channels', element: <ChannelsPage /> },
+      { path: '/shop/bulk', element: <BulkUploadPage /> },
+      { path: '/shop/labels', element: <LabelsPage /> },
+      { path: '/shop/hq', element: <HqPage /> },
       { path: '/shop/history', element: <CharityHistoryPage /> },
       { path: '/shop/shops', element: <CharityShopsPage /> },
       { path: '/shop/team', element: <CharityTeamPage /> },

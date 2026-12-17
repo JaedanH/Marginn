@@ -15,6 +15,7 @@ import type { ScanRowWithOutcomes } from '../../types/scans';
 import { computeProfitBreakdown } from '../../lib/scanProfit';
 import { pickBestBrandByAvgRoi, type BrandRoiRow, type BestBrandStat } from '../../lib/scanBrandAggregates';
 import { runWatchlistResaleAlerts } from '../../lib/scanWatchlistAlerts';
+import ListingHomePanel from '../listings/ListingHomePanel';
 
 /** kg CO₂ per scan (dashboard metric) */
 const CO2_KG_PER_SCAN = 2.1;
@@ -242,6 +243,7 @@ export default function DashboardPage() {
   return (
     <DashboardLayout>
       <div className="space-y-10">
+        <ListingHomePanel />
         <BestFlipCard scan={bestFlip} />
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
