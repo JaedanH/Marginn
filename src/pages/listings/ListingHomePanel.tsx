@@ -59,7 +59,7 @@ export default function ListingHomePanel() {
   }
 
   return (
-    <section id="listings" className="space-y-4" data-testid="listing-home">
+    <section id="listings" className="scroll-mt-28 space-y-4" data-testid="listing-home">
       {workflow.notice && (
         <p className="rounded-[24px] border border-[#d0e5d8] bg-[#e8f2ec] px-4 py-3 text-sm text-[#122b1e]" role="status">
           {workflow.notice}
@@ -146,14 +146,7 @@ export default function ListingHomePanel() {
       </div>
 
       <div data-testid="recent-listings">
-        <div className="flex items-end justify-between gap-3">
-          <h2 className="text-lg font-bold text-[#122b1e]">Recent listings</h2>
-          <span className="flex gap-3 text-sm font-semibold text-[#1a3d2b]">
-            <Link to="/shop/strategies">Strategies</Link>
-            <Link to="/shop/channels">Channels</Link>
-            <Link to="/shop/hq">HQ</Link>
-          </span>
-        </div>
+        <h2 className="text-lg font-bold text-[#122b1e]">Recent listings</h2>
         {workflow.recent.length === 0 ? (
           <p className="mt-3 rounded-[24px] border border-dashed border-[#a3cbb3] bg-white px-4 py-8 text-center text-sm text-stone-600">
             No listings yet. Add a draft and it will show up here with its status.

@@ -502,7 +502,7 @@ export default function FloorPage() {
       <div className="mb-8">
         <ListingHomePanel />
       </div>
-      <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
+      <div id="scan" className="mb-4 flex scroll-mt-28 flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-600">Pricing floor</p>
           <h1 className="mt-1 text-3xl font-bold tracking-tight">{shopName}</h1>

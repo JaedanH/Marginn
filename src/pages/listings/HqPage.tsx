@@ -170,7 +170,7 @@ export default function HqPage() {
           </div>
         </section>
 
-        <section className="rounded-[24px] bg-white p-4 shadow-card" data-testid="gift-aid">
+        <section id="gift-aid" className="scroll-mt-28 rounded-[24px] bg-white p-4 shadow-card" data-testid="gift-aid">
           <h2 className="font-semibold text-[#122b1e]">Gift Aid</h2>
           <p className="mt-1 text-sm text-stone-600">
             Claim value is 25% of net proceeds. The CSV matches the Charities Online donations schedule. Amount is the net proceeds, not the 25%. Marginn does not submit the claim.
@@ -204,7 +204,7 @@ export default function HqPage() {
           </button>
         </section>
 
-        <section className="rounded-[24px] bg-white p-4 shadow-card">
+        <section id="roles" className="scroll-mt-28 rounded-[24px] bg-white p-4 shadow-card">
           <h2 className="font-semibold text-[#122b1e]">Roles</h2>
           <ul className="mt-3 space-y-3">
             {roster.map((row) => (
