@@ -3,6 +3,8 @@ import { useAuth } from '../../context/AuthContext';
 
 const links = [
   { to: '/shop', label: 'Floor', end: true },
+  { to: '/shop/qc', label: 'QC' },
+  { to: '/shop/strategies', label: 'Strategies' },
   { to: '/shop/history', label: 'Priced' },
   { to: '/shop/shops', label: 'Shops' },
   { to: '/shop/team', label: 'Team' },

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '@/supabaseClient';
 import { resolveAuthUserId } from '@/lib/authUserId';
 import Footer from '@/components/feature/Footer';
+import ListingHomePanel from '../listings/ListingHomePanel';
 
 interface RecentScan {
   id: string;
@@ -86,6 +87,8 @@ export default function LoggedInHomePage() {
             Welcome back to Marginn. What are you doing today?
           </p>
         </div>
+
+        <ListingHomePanel />
 
         {/* Primary actions */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
