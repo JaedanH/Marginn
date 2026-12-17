@@ -1,8 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import CharityShell from '../charity/CharityShell';
+import { assistedClipboard, assistedCsv, partnerApiLabel } from '../../listings/assisted';
+import { checkProhibited, publishBlocked } from '../../listings/prohibited';
+import { previewDrops, resolveFloor } from '../../listings/reprice';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
+import { useStaffRole } from '../../listings/useStaffRole';
 import {
+  channelAccess,
   MARKETPLACES,
   MARKETPLACE_LABEL,
   SOURCE_OPTIONS,
@@ -20,6 +25,9 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
   const { listingId = '' } = useParams();
   const navigate = useNavigate();
   const workflow = useListingWorkflow();
+  const staff = useStaffRole();
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  const [floor, setFloor] = useState('');
   const listing = workflow.listings.find((row) => row.id === listingId);
   const [strategyId, setStrategyId] = useState('');
   const [title, setTitle] = useState('');
@@ -44,6 +52,8 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
     setPrice(String(listing.priceGbp));
     setSpecifics(listing.specifics);
     setTracking(listing.tracking);
+    setFloor(listing.floorPriceGbp == null ? '' : String(listing.floorPriceGbp));
+    setDismissed([]);
     setError(null);
     setNote(null);
   }, [listing, seenId, workflow.strategies]);
@@ -100,8 +110,20 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
     }
   };
 
+  const safety = checkProhibited({
+    title,
+    description,
+    category: specifics.category,
+    brand: specifics.brand,
+  });
+  const safetyStop = publishBlocked(safety, dismissed);
+
   const retry = async (marketplace: MarketplaceId) => {
     if (!listing) return;
+    if (safetyStop) {
+      setError(safetyStop.reason);
+      return;
+    }
     setBusy(true);
     try {
       const result = await workflow.retryExport(listing.id, marketplace);
@@ -129,6 +151,11 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
 
   const approve = async () => {
     if (!listing) return;
+    if (safetyStop) {
+      setError(safetyStop.reason);
+      setNote(null);
+      return;
+    }
     setBusy(true);
     try {
       const result = await workflow.approve(listing.id, strategyId);
@@ -235,9 +262,58 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
               </label>
               {strategy && <p className="mt-2 text-sm text-stone-600">{strategySummary(strategy)}</p>}
               <p className="mt-2 text-xs text-stone-500">
-                Choosing a preset saves it on this listing. A reprice plan is the schedule the shop wants to follow. Marginn does not change the price on a timer, and it does not relist on a marketplace that is not connected.
+                Choosing a preset saves it on this listing. A reprice plan drops the price on its cadence and stops at the floor. Relist runs on eBay, Shopify, and Etsy only when those official APIs are connected.
               </p>
+              <label className="mt-3 block text-sm font-medium text-stone-700">
+                Floor price (£)
+                <input className="field-input" inputMode="decimal" value={floor} onChange={(event) => setFloor(event.target.value)} />
+              </label>
+              <button
+                type="button"
+                className="btn-secondary mt-3 w-full"
+                disabled={busy || !staff.allowed('edit_price')}
+                onClick={() => void workflow.saveFloor(listing.id, floor.trim() === '' ? null : Number(floor)).then((result) => {
+                  setError(result.ok ? null : result.error);
+                  setNote(result.ok ? `Floor saved. Drops stop at £${resolveFloor({ ...listing, floorPriceGbp: floor.trim() === '' ? null : Number(floor) }).toFixed(2)}.` : null);
+                })}
+              >
+                Save floor
+              </button>
+              {listing.strategyId && (
+                <ol className="mt-3 space-y-1 text-sm text-stone-700" data-testid="reprice-history">
+                  {previewDrops(listing, workflow.strategies.find((row) => row.id === listing.strategyId) ?? null, Date.now()).map((row) => (
+                    <li key={row.at}>{row.dueNow ? 'Due now' : new Date(row.at).toLocaleDateString('en-GB')} · {row.held ? 'holds' : 'drops to'} £{row.priceGbp.toFixed(2)}</li>
+                  ))}
+                  {(listing.priceEvents ?? []).map((event) => (
+                    <li key={event.id}>{event.detail}</li>
+                  ))}
+                </ol>
+              )}
             </section>
+
+            {safety.findings.length > 0 && (
+              <section className="space-y-3 rounded-[24px] bg-white p-4 shadow-card" data-testid="prohibited-check">
+                <h2 className="font-semibold text-[#122b1e]">Before this can be published</h2>
+                {safety.blocks.map((finding) => (
+                  <p key={finding.code} className="rounded-2xl bg-[#f6f4f0] p-3 text-sm text-[#122b1e]" role="alert">
+                    <span className="font-semibold">Blocked · {finding.title}. </span>{finding.reason}
+                  </p>
+                ))}
+                {safety.warnings.map((finding) => (
+                  <label key={finding.code} className="flex items-start gap-3 rounded-2xl border border-[#d0e5d8] p-3 text-sm text-[#122b1e]">
+                    <input
+                      type="checkbox"
+                      className="mt-1 h-5 w-5"
+                      checked={dismissed.includes(finding.code)}
+                      onChange={(event) => setDismissed((current) => (
+                        event.target.checked ? [...current, finding.code] : current.filter((code) => code !== finding.code)
+                      ))}
+                    />
+                    <span><span className="font-semibold">Warning · {finding.title}. </span>{finding.reason}</span>
+                  </label>
+                ))}
+              </section>
+            )}
 
             <form className="space-y-3 rounded-[24px] bg-white p-4 shadow-card" data-testid="tracking-fields" onSubmit={(event) => void saveTracking(event)}>
               <h2 className="font-semibold text-[#122b1e]">Internal tracking</h2>
@@ -302,14 +378,14 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
             </form>
 
             {listing.status === 'active' && (
-              <button type="button" className="btn-secondary w-full" data-testid="mark-sold" disabled={busy} onClick={() => void sell()}>
+              <button type="button" className="btn-secondary w-full" data-testid="mark-sold" disabled={busy || !staff.allowed('delist')} onClick={() => void sell()}>
                 Mark sold
               </button>
             )}
 
             <section id="exports" className="rounded-[24px] bg-white p-4 shadow-card" data-testid="export-retry">
               <h2 className="font-semibold text-[#122b1e]">Marketplaces</h2>
-              <p className="mt-1 text-sm text-stone-600">eBay uses the official Sell API. The others stay queued until an official connection exists.</p>
+              <p className="mt-1 text-sm text-stone-600">eBay, Shopify, and Etsy use official APIs. Vinted, Depop, TikTok Shop, and Facebook Marketplace stay on Assisted Export.</p>
               <ul className="mt-3 space-y-3">
                 {MARKETPLACES.map((marketplace) => {
                   const row = listing.exports.find((item) => item.marketplace === marketplace);
@@ -330,10 +406,44 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
                           <p className="text-xs font-semibold uppercase tracking-wide text-[#2d5a40]">{row.status.replace('_', ' ')}</p>
                           {row.failureReason && <p className="mt-1 text-sm text-stone-700">{row.failureReason}</p>}
                           {row.externalId && <p className="mt-1 text-sm text-stone-600">Listing {row.externalId}</p>}
-                          {row.status !== 'exported' && (
-                            <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => void retry(marketplace)}>
+                          {row.status !== 'exported' && channelAccess(marketplace) === 'official' && (
+                            <button type="button" className="btn-secondary mt-2" disabled={busy || !staff.allowed('export')} onClick={() => void retry(marketplace)}>
                               {row.status === 'pending' ? 'Export' : 'Retry'}
                             </button>
+                          )}
+                          {channelAccess(marketplace) === 'partner' && (
+                            <div className="mt-2 space-y-2">
+                              <p className="text-sm text-stone-600">{partnerApiLabel(marketplace)}</p>
+                              <button
+                                type="button"
+                                className="btn-secondary w-full"
+                                disabled={!staff.allowed('export')}
+                                onClick={() => void navigator.clipboard.writeText(assistedClipboard(listing)).then(() => setNote('Copied for Assisted Export.')).catch(() => setNote(assistedClipboard(listing)))}
+                              >
+                                Copy listing
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-secondary w-full"
+                                disabled={!staff.allowed('export')}
+                                onClick={() => {
+                                  const blob = new Blob([assistedCsv(listing)], { type: 'text/csv' });
+                                  const url = URL.createObjectURL(blob);
+                                  const anchor = document.createElement('a');
+                                  anchor.href = url;
+                                  anchor.download = `${listing.tracking.sku || 'listing'}.csv`;
+                                  anchor.click();
+                                  URL.revokeObjectURL(url);
+                                }}
+                              >
+                                Download CSV
+                              </button>
+                              {row.status !== 'exported' && (
+                                <button type="button" className="btn-secondary w-full" disabled={busy || !staff.allowed('export')} onClick={() => void workflow.markManual(listing.id, marketplace).then((result) => setNote(result.ok ? 'Marked as listed by hand. Delist it there when it sells.' : result.error))}>
+                                  Mark as listed by hand
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
                       )}
@@ -351,9 +461,10 @@ export default function ListingDetailPage({ fromQueue = false }: { fromQueue?: b
       {listing?.status === 'qc' && (
         <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#d0e5d8] bg-white/95 px-4 py-3 backdrop-blur">
           <div className="mx-auto max-w-lg">
-            <button type="button" className="btn-primary w-full" data-testid="approve-listing" disabled={busy || !strategyId} onClick={() => void approve()}>
+            <button type="button" className="btn-primary w-full" data-testid="approve-listing" disabled={busy || !strategyId || !staff.allowed('approve') || safetyStop != null} onClick={() => void approve()}>
               Approve
             </button>
+            {!staff.allowed('approve') && <p className="mt-2 text-center text-sm text-stone-600">This practice role cannot approve.</p>}
           </div>
         </div>
       )}

@@ -1,12 +1,14 @@
 import { publishToEbaySandbox } from '../charity/ebaySell';
 import { supabase } from '../supabaseClient';
+import { publishOfficial } from './channelClient.ts';
 import {
+  channelAccess,
   classifyEbaySell,
   unconnectedReason,
   type AdapterResult,
   type MarketplaceId,
   type WorkflowListing,
-} from './workflow';
+} from './workflow.ts';
 
 /**
  * Official APIs only. eBay goes through the existing Sell API edge function
@@ -15,8 +17,11 @@ import {
  * Signed-out browsers do not call the function: there is no credential to send.
  */
 export async function attemptExport(listing: WorkflowListing, marketplace: MarketplaceId): Promise<AdapterResult> {
-  if (marketplace !== 'ebay') {
+  if (channelAccess(marketplace) === 'partner') {
     return { status: 'not_connected', failureReason: unconnectedReason(marketplace), externalId: null };
+  }
+  if (marketplace === 'shopify' || marketplace === 'etsy') {
+    return publishOfficial(listing, marketplace);
   }
   try {
     const { data } = await supabase.auth.getSession();

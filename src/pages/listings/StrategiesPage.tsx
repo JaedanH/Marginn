@@ -2,7 +2,9 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import CharityShell from '../charity/CharityShell';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
+import { parityNotice } from '../../listings/parityStore';
 import { strategySummary, type StrategyKind } from '../../listings/workflow';
+import RepricePanel from './RepricePanel';
 
 const EMPTY = {
   name: '',
@@ -77,14 +79,14 @@ export default function StrategiesPage() {
   };
 
   return (
-    <CharityShell notice={workflow.notice}>
+    <CharityShell notice={workflow.source === 'remote' ? workflow.notice : `${workflow.notice ?? ''} ${parityNotice('practice')}`.trim()}>
       <div className="mx-auto max-w-lg space-y-4" data-testid="strategies">
         <Link to="/shop" className="text-sm font-semibold text-[#1a3d2b]">Shop</Link>
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#2d5a40]">Selling</p>
           <h1 className="mt-1 text-3xl font-bold tracking-tight text-[#122b1e]">Strategy templates</h1>
           <p className="mt-2 text-sm text-stone-600">
-            Assign a preset before you approve a draft. Built-in presets stay as they are and can be selected on a listing. A reprice cadence is saved on the listing. Marginn does not change the price on a timer.
+            Assign a preset before you approve a draft. Built-in presets stay as they are and can be selected on a listing. A reprice plan drops the price on its cadence and stops at the floor.
           </p>
         </div>
 
@@ -112,6 +114,8 @@ export default function StrategiesPage() {
             </li>
           ))}
         </ul>
+
+        <RepricePanel />
 
         <form className="space-y-3 rounded-[24px] bg-white p-4 shadow-card" onSubmit={(event) => void submit(event)}>
           <h2 className="font-semibold text-[#122b1e]">{editingId ? 'Edit strategy' : 'New strategy'}</h2>
