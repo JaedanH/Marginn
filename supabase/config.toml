@@ -52,3 +52,13 @@ verify_jwt = false
 # Practice floor can call it before sign-in. No shop rows are read.
 [functions.create-shipping-label]
 verify_jwt = false
+
+# Shopify order/product webhooks cannot send a Supabase JWT.
+# The function checks X-Shopify-Hmac-Sha256 (SHOPIFY_WEBHOOK_SECRET).
+[functions.shopify-webhook]
+verify_jwt = false
+
+# Signed-in app: publish, archive, paid-order sync. Gateway JWT stays on.
+# The function also rejects a missing or invalid user JWT.
+[functions.shopify-admin]
+verify_jwt = true

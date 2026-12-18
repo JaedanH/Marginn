@@ -346,10 +346,36 @@ If `pg_net` is not enabled, the migration emits a **NOTICE** — use the Dashboa
 
 ---
 
-## 12. PITR / backups (Dashboard only)
+## 12. Shopify webhooks (`shopify-webhook`) and admin JWT
+
+Shopify cannot send a Supabase JWT, so order and product webhooks are a separate function. Admin publish, archive, and paid-order sync stay on `shopify-admin`.
+
+| Function | `verify_jwt` | Who may call |
+|----------|----------------|--------------|
+| **`shopify-webhook`** | **`false`** | Shopify. `X-Shopify-Hmac-Sha256` is base64 HMAC-SHA256 of the raw body with **`SHOPIFY_WEBHOOK_SECRET`**. Unset secret or a bad signature is HTTP 401. |
+| **`shopify-admin`** | **`true`** | Signed-in app. Gateway JWT stays on, and the function also calls Auth `getUser`. A missing or invalid user JWT is HTTP 401 and does not call Shopify. |
+
+**Webhook URL:** `https://<project-ref>.supabase.co/functions/v1/shopify-webhook`
+
+In Shopify (Settings → Notifications → Webhooks, or the app webhook subscription), subscribe JSON topics **`orders/create`**, **`orders/paid`**, **`orders/updated`**, and **`products/update`**. Copy that webhook's signing secret into Edge secret **`SHOPIFY_WEBHOOK_SECRET`**. Do not commit it. Do not point those webhooks at `shopify-admin`.
+
+**Admin secrets (unchanged):** `SHOPIFY_SHOP_DOMAIN`, `SHOPIFY_ADMIN_TOKEN`, optional `SHOPIFY_API_VERSION`. `SUPABASE_URL` and `SUPABASE_ANON_KEY` are injected and are what `getUser` uses.
+
+**Deploy (do not deploy from this repo automatically):**
+
+```bash
+supabase functions deploy shopify-webhook --no-verify-jwt
+supabase functions deploy shopify-admin
+```
+
+`supabase/config.toml` sets the same flags (`shopify-webhook` false, `shopify-admin` true). Pass `--no-verify-jwt` on the webhook so the gateway check is off even if the CLI ignores the config file. After deploy, confirm in the dashboard that **`shopify-webhook` JWT verification is off** and **`shopify-admin` JWT verification is on**.
+
+---
+
+## 13. PITR / backups (Dashboard only)
 
 Not configurable from the repo. In Supabase: **Project Settings → Database** (plan-dependent): enable **Point-in-time recovery** where available and confirm **Backups** / retention for production.
 
 ---
 
-*Last updated for handoff: **§0 Cursor + Readdy + GitHub**; §8–12 alerts, `db-webhook-receiver`, scan failure streaks, Edge request logging, signup honeypot, `stripe-success` JWT + metadata binding, PITR note; §3a Edge RPM; §7 dashboard/onboarding/settings/delete-account/fingerprint; §6 RLS hardening; §3c partner portal; §3b identification cache; scan persistence, Stripe/webhook/waitlist, scan results + dashboard + history.*
+*Last updated for handoff: **§12 Shopify webhooks** (`shopify-webhook` HMAC, `verify_jwt = false`; `shopify-admin` user JWT); **§0 Cursor + Readdy + GitHub**; §8–11 alerts, `db-webhook-receiver`, scan failure streaks, Edge request logging, signup honeypot, `stripe-success` JWT + metadata binding; §13 PITR note; §3a Edge RPM; §7 dashboard/onboarding/settings/delete-account/fingerprint; §6 RLS hardening; §3c partner portal; §3b identification cache; scan persistence, Stripe/webhook/waitlist, scan results + dashboard + history.*
