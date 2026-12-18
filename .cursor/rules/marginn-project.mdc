@@ -29,3 +29,4 @@ alwaysApply: true
 - Scanner UI: `src/pages/scan/`.
 - Pricing / checkout trigger: `src/pages/pricing/page.tsx`.
 - Edge analyse + Stripe: `supabase/functions/analyse-item/`, `supabase/functions/stripe-*/`.
+- Shopify: `supabase/functions/shopify-admin/` (user JWT, `verify_jwt = true`), `supabase/functions/shopify-webhook/` (HMAC `SHOPIFY_WEBHOOK_SECRET`, `verify_jwt = false`). Webhook URL `…/functions/v1/shopify-webhook`.
