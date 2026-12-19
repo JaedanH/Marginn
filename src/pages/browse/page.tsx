@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { practiceListings } from '../../charity/marketplace';
+import { publishedPracticeBundles } from '../../outfits/store';
 import Header from '../../components/feature/Header';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -132,17 +133,33 @@ export default function BrowsePage() {
             <Link to="/signup?next=/browse" className="text-gray-600">Sign in to save this search</Link>
           )}
           <Link to="/browse/saved" className="text-gray-600">Saved searches</Link>
+          <Link to="/browse/outfits" className="font-semibold text-brand-700">Outfit builder</Link>
           <Link to="/reseller-pro" className="text-gray-600">Reseller Pro (placeholder)</Link>
         </div>
 
         {channel === 'online' && (
           <ul className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-3 lg:gap-4">
-            {practiceListings('listed').length === 0 && (
+            {practiceListings('listed').length === 0 && publishedPracticeBundles().length === 0 && (
               <EmptyState
                 title="No high-value listings yet"
                 body="A shop flags an item on the floor, then lists it. eBay cross-listing stays in the sandbox until that shop connects."
               />
             )}
+            {publishedPracticeBundles().map((bundle) => (
+              <li key={bundle.id}>
+                <Link to="/browse/outfits" className="block h-full overflow-hidden rounded-card bg-white shadow-card">
+                  <div className="relative aspect-[3/4] bg-brand-50">
+                    <PhotoFrame src={bundle.coverPhotoUrls[0]} alt="" />
+                    <div className="absolute left-3 top-3"><Badge>Outfit bundle</Badge></div>
+                    <div className="absolute bottom-3 left-3"><PriceChip kind="online">Bundle £{bundle.bundlePriceGbp.toFixed(2)}</PriceChip></div>
+                  </div>
+                  <div className="p-3 sm:p-4">
+                    <p className="font-semibold leading-snug">{bundle.title}</p>
+                    <p className="mt-1 text-xs text-stone-500">{bundle.shopName} · {bundle.components.length} pieces</p>
+                  </div>
+                </Link>
+              </li>
+            ))}
             {practiceListings('listed').map((item) => (
               <li key={item.id}>
                 <Link to={`/browse/listing/${item.id}`} className="block h-full overflow-hidden rounded-card bg-white shadow-card">

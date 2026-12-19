@@ -14,6 +14,8 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
 import { useStaffRole } from '../../listings/useStaffRole';
+import { bundleAttention } from '../../outfits/bundles';
+import { loadBundles } from '../../outfits/store';
 
 interface NavItem {
   to: string;
@@ -45,6 +47,7 @@ const groups: NavGroup[] = [
     icon: Store,
     items: [
       { to: '/shop/channels', label: 'Marketplaces and exports' },
+      { to: '/shop/outfits', label: 'Outfit bundles' },
       { to: '/shop/strategies', label: 'Repricing and strategies' },
     ],
   },
@@ -119,7 +122,7 @@ export default function CharityShell({
     charity: true,
     floor: false,
   });
-  const attention = workflow.attention.qcCount + workflow.attention.failureCount;
+  const attention = workflow.attention.qcCount + workflow.attention.failureCount + bundleAttention(loadBundles()).length;
 
   useEffect(() => {
     setOpen(false);
