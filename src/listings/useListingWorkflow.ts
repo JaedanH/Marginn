@@ -134,7 +134,14 @@ export function useListingWorkflow() {
     }
   }, [revertOrNotice]);
 
-  const create = useCallback(async (input: { title: string; priceGbp: number; brand: string }) => {
+  const create = useCallback(async (input: {
+    title: string;
+    priceGbp: number;
+    brand: string;
+    photoUrls?: string[];
+    category?: string;
+    condition?: string;
+  }) => {
     const creator = user?.email?.split('@')[0] || 'Volunteer';
     const result = createDraft(stateRef.current, {
       id: crypto.randomUUID(),
@@ -145,6 +152,9 @@ export function useListingWorkflow() {
       brand: input.brand,
       createdByName: creator,
       now: new Date().toISOString(),
+      photoUrls: input.photoUrls,
+      category: input.category,
+      condition: input.condition,
     });
     if (!result.ok) return result;
     const error = await persistListing(result.listing, result.state);

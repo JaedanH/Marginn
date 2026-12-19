@@ -6,6 +6,7 @@ import { useAuth } from '../../../context/AuthContext';
 import { useToast } from '../../../context/ToastContext';
 import { supabase, edgeFunctionAuthHeaders } from '../../../supabaseClient';
 import { supabaseFunctionUrl } from '../../../lib/supabaseFunctions';
+import { scansRemaining } from '../../../lib/scansRemaining';
 import { useNavigate } from 'react-router-dom';
 
 type ScanModeSetting = 'SAFE' | 'STANDARD' | 'AGGRESSIVE';
@@ -123,7 +124,7 @@ export default function SettingsPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-8 max-w-2xl">
+      <div className="min-w-0 max-w-2xl space-y-8 overflow-x-hidden">
         <div>
           <h1 className="text-3xl font-bold text-black">Settings</h1>
           <p className="text-gray-500 mt-1">Manage your account preferences</p>
@@ -138,24 +139,26 @@ export default function SettingsPage() {
                 {user?.email?.[0]?.toUpperCase() ?? '?'}
               </span>
             </div>
-            <div>
-              <p className="font-semibold text-black">{user?.email}</p>
+            <div className="min-w-0">
+              <p className="break-all font-semibold text-black">{user?.email}</p>
               <p className="text-sm text-gray-500 capitalize">
                 {profile?.plan ?? 'free'} plan &middot; Member since{' '}
                 {profile?.created_at
                   ? new Date(profile.created_at).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
-                  : '—'}
+                  : user?.created_at
+                    ? new Date(user.created_at).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
+                    : '—'}
               </p>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-4 mb-6">
+          <div className="grid grid-cols-1 gap-4 mb-6 sm:grid-cols-2">
             <div className="bg-gray-50 rounded-lg p-4">
               <p className="text-xs text-gray-500 mb-0.5">Current plan</p>
               <p className="text-lg font-bold text-black capitalize">{profile?.plan ?? 'free'}</p>
             </div>
             <div className="bg-gray-50 rounded-lg p-4">
               <p className="text-xs text-gray-500 mb-0.5">Scans remaining</p>
-              <p className="text-lg font-bold text-emerald-600">{profile?.scans_limit ?? 0}</p>
+              <p className="text-lg font-bold text-emerald-600">{scansRemaining(profile)}</p>
             </div>
           </div>
 

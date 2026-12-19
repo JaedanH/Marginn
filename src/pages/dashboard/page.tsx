@@ -12,6 +12,7 @@ import BrandBreakdownChart, { type BrandCountRow } from './components/BrandBreak
 import BrandPerformanceCard from './components/BrandPerformanceCard';
 import { useToast } from '../../context/ToastContext';
 import type { ScanRowWithOutcomes } from '../../types/scans';
+import { scansRemaining as remainingScans } from '../../lib/scansRemaining';
 import { computeProfitBreakdown } from '../../lib/scanProfit';
 import { pickBestBrandByAvgRoi, type BrandRoiRow, type BestBrandStat } from '../../lib/scanBrandAggregates';
 import { runWatchlistResaleAlerts } from '../../lib/scanWatchlistAlerts';
@@ -118,7 +119,7 @@ export default function DashboardPage() {
 
     const fetchDashboardData = async () => {
       const userId = await resolveAuthUserId(user?.id ?? session?.user?.id);
-      const scansRemaining = profile?.scans_limit ?? 0;
+      const scansRemaining = remainingScans(profile);
 
       if (!userId) {
         if (!cancelled) {

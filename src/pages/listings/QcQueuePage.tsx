@@ -31,7 +31,7 @@ export default function QcQueuePage() {
                   to={`/shop/qc/${row.id}`}
                   className="flex items-center gap-3 rounded-[24px] bg-white p-3 shadow-card"
                 >
-                  <Thumb src={row.photoUrl} alt="" className="h-16 w-16 shrink-0 rounded-2xl" />
+                  <Thumb src={row.photoUrl} alt={row.title} className="h-16 w-16 shrink-0 rounded-2xl" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-semibold text-[#122b1e]">{row.title}</span>
                     <span className="mt-0.5 block text-sm text-stone-600">

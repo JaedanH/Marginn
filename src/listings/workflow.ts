@@ -777,6 +777,9 @@ export interface DraftInput {
   brand: string;
   createdByName: string;
   now: string;
+  photoUrls?: string[];
+  category?: string;
+  condition?: string;
 }
 
 export function createDraft(state: WorkflowState, input: DraftInput): Ok<{ state: WorkflowState; listing: WorkflowListing }> | Err {
@@ -795,10 +798,17 @@ export function createDraft(state: WorkflowState, input: DraftInput): Ok<{ state
     title,
     description: '',
     priceGbp: Math.round(input.priceGbp * 100) / 100,
-    photoUrls: [],
+    photoUrls: (input.photoUrls ?? []).filter((url) => url.trim().length > 0),
     status: 'qc',
     tracking: emptyTracking(),
-    specifics: { category: '', condition: '', size: '', brand, format: '', duration: '' },
+    specifics: {
+      category: trimTo(input.category ?? '', 40),
+      condition: trimTo(input.condition ?? '', 40),
+      size: '',
+      brand,
+      format: '',
+      duration: '',
+    },
     strategyId: null,
     createdByName: creator.slice(0, 80),
     createdAt: input.now,

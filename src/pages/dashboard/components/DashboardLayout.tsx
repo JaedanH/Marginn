@@ -141,7 +141,7 @@ export default function DashboardLayout({ children, variant = 'default' }: Dashb
   );
 
   return (
-    <div className="min-h-screen bg-gray-50 flex">
+    <div className="flex min-h-screen min-w-0 overflow-x-hidden bg-gray-50">
       <DashboardOnboardingOverlay />
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex flex-col w-56 bg-white border-r border-gray-200 fixed top-0 left-0 h-full z-30">
@@ -162,7 +162,7 @@ export default function DashboardLayout({ children, variant = 'default' }: Dashb
       )}
 
       {/* Main Content */}
-      <div className="flex-1 lg:ml-56 flex flex-col min-h-screen">
+      <div className="flex min-h-screen min-w-0 flex-1 flex-col overflow-x-hidden lg:ml-56">
         {/* Mobile Top Bar */}
         <div className="lg:hidden flex items-center justify-between px-4 py-3 bg-white border-b border-gray-200">
           <button
@@ -178,8 +178,8 @@ export default function DashboardLayout({ children, variant = 'default' }: Dashb
         </div>
 
         {/* Page Content */}
-        <main className="flex-1 p-6 lg:p-8">
-          <div className="max-w-6xl mx-auto">
+        <main className="min-w-0 flex-1 overflow-x-hidden p-4 sm:p-6 lg:p-8">
+          <div className="mx-auto min-w-0 max-w-6xl">
             {children}
           </div>
         </main>

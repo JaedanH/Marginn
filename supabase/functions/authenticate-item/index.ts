@@ -5,7 +5,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { AUTHENTICATE_ITEM_SYSTEM_PROMPT } from "../_shared/authenticatePrompt.ts";
-import { browserPreflightResponse, corsHeadersForRequest, jsonResponse } from "../_shared/cors.ts";
+import { browserPreflightResponse, jsonResponse } from "../_shared/cors.ts";
 import { validateScanImageInput } from "../_shared/imageValidation.ts";
 import { withRequestLog, type RequestLogHandle } from "../_shared/requestLog.ts";
 
@@ -56,8 +56,9 @@ function parseAuthenticationJson(raw: string): AuthenticationResult {
   };
 }
 
-serve(
-  withRequestLog("authenticate-item", async (req, log: RequestLogHandle) => {
+serve(async (req) => {
+  if (req.method === "OPTIONS") return browserPreflightResponse(req);
+  return withRequestLog("authenticate-item", async (req, log: RequestLogHandle) => {
     if (req.method === "OPTIONS") return browserPreflightResponse(req);
     if (req.method !== "POST") return jsonResponse(req, { error: "Method not allowed" }, 405);
 
@@ -192,5 +193,5 @@ serve(
       authentication_verdict,
       scan_id: scanId || null,
     }, 200);
-  }),
-);
+  })(req);
+});

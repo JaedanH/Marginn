@@ -3,6 +3,8 @@ export interface BulkAnalysis {
   brand: string;
   description: string;
   priceGbp: number;
+  category?: string;
+  photoUrls?: string[];
 }
 
 export interface BulkItemState<T> {

@@ -82,7 +82,7 @@ export default function ListingHomePanel() {
               {workflow.attention.qcPreviews.map((preview) => (
                 <li key={preview.id}>
                   <Link to={`/shop/qc/${preview.id}`} className="block h-14 w-14 overflow-hidden rounded-2xl" title={preview.title}>
-                    <Thumb src={preview.photoUrl} alt="" className="h-full w-full" />
+                    <Thumb src={preview.photoUrl} alt={preview.title} className="h-full w-full" />
                   </Link>
                 </li>
               ))}

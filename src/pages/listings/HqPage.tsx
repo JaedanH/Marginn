@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import CharityShell from '../charity/CharityShell';
+import { loadTeam } from '../../charity/api';
 import { useCharityWorkspace } from '../../charity/useCharityWorkspace';
 import { writeAuditLog } from '../../listings/auditLog';
-import { giftAidClaimValue, giftAidForRole, hmrcGiftAidCsv } from '../../listings/giftAid';
+import { giftAidClaimValue, giftAidForRole, hmrcGiftAidCsv, type GiftAidDonor, type GiftAidSale } from '../../listings/giftAid';
+import { loadRemoteGiftAid } from '../../listings/giftAidRemote';
 import { buildHqReport, hqComparisonCsv, practiceShops } from '../../listings/hq';
-import { listingShellNotice, loadAudit, loadGiftAid, loadRoster, recordAudit, saveRoster, type AuditEvent } from '../../listings/parityStore';
-import { can, canReadGiftAidDonor, readOnlyReason, ROLE_LABEL, type StaffRole } from '../../listings/rbac';
+import { listingShellNotice, loadAudit, loadGiftAid, loadRoster, recordAudit, saveRoster, type AuditEvent, type PracticeRosterRow } from '../../listings/parityStore';
+import { can, canReadGiftAidDonor, isStaffRole, readOnlyReason, ROLE_LABEL, type StaffRole } from '../../listings/rbac';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
 import { useStaffRole } from '../../listings/useStaffRole';
 
@@ -28,20 +30,65 @@ export default function HqPage() {
   const workflow = useListingWorkflow();
   const workspace = useCharityWorkspace();
   const staff = useStaffRole();
-  const readerRole = workflow.source === 'remote' && workspace.role ? workspace.role : staff.role;
-  const shops = practiceShops(workflow.shopId);
+  const demoMode = workflow.source !== 'remote' || workspace.mode !== 'remote';
+  const mappedRole: StaffRole = workspace.role === 'chain_admin'
+    ? 'hq_admin'
+    : isStaffRole(workspace.role ?? '')
+      ? workspace.role as StaffRole
+      : staff.role;
+  const activeRole = demoMode ? staff.role : mappedRole;
+  const readerRole = demoMode ? staff.role : (workspace.role ?? mappedRole);
+  const shops = demoMode
+    ? practiceShops(workflow.shopId)
+    : workspace.shops.map((shop) => ({
+      id: shop.id,
+      name: shop.name,
+      region: shop.town || workspace.organisation?.name || 'Shop',
+    }));
   const [region, setRegion] = useState('all');
   const [shopId, setShopId] = useState('all');
   const [from, setFrom] = useState('2026-01-01');
   const [to, setTo] = useState('2026-12-31');
   const [query, setQuery] = useState('');
   const [audit, setAudit] = useState<AuditEvent[]>(() => loadAudit());
-  const [roster, setRoster] = useState(() => loadRoster(workflow.shopId));
+  const [roster, setRoster] = useState<PracticeRosterRow[]>(() => (demoMode ? loadRoster(workflow.shopId) : []));
   const [roleNote, setRoleNote] = useState<string | null>(null);
-  const [gift] = useState(() => loadGiftAid(workflow.shopId));
+  const [gift, setGift] = useState<{ donors: GiftAidDonor[]; sales: GiftAidSale[] }>(() => (
+    demoMode ? loadGiftAid(workflow.shopId) : { donors: [], sales: [] }
+  ));
+  useEffect(() => {
+    if (demoMode) {
+      setGift(loadGiftAid(workflow.shopId));
+      setRoster(loadRoster(workflow.shopId));
+      return;
+    }
+    if (!workspace.organisation?.id) return;
+    let cancel = false;
+    void loadRemoteGiftAid(workspace.organisation.id).then((next) => {
+      if (!cancel) setGift(next);
+    }).catch(() => {
+      if (!cancel) setGift({ donors: [], sales: [] });
+    });
+    void loadTeam(workspace.organisation.id).then((rows) => {
+      if (cancel) return;
+      setRoster(rows.map((row) => ({
+        id: row.id,
+        name: row.email,
+        email: row.email,
+        role: row.role === 'chain_admin' ? 'hq_admin' : isStaffRole(row.role) ? row.role : 'volunteer',
+        shopId: row.shop_id ?? workflow.shopId,
+        region: workspace.shops.find((shop) => shop.id === row.shop_id)?.town ?? '',
+      })));
+    }).catch(() => {
+      if (!cancel) setRoster([]);
+    });
+    return () => {
+      cancel = true;
+    };
+  }, [demoMode, workflow.shopId, workspace.organisation?.id, workspace.shops]);
   const visible = shops.filter((shop) => {
-    if (staff.role === 'hq_admin' || staff.role === 'trustee_readonly') return true;
-    if (staff.role === 'regional_manager') return shop.region === 'South West';
+    if (activeRole === 'hq_admin' || activeRole === 'trustee_readonly') return true;
+    if (activeRole === 'regional_manager') return shop.region === 'South West';
     return shop.id === workflow.shopId;
   });
   const report = buildHqReport(
@@ -51,14 +98,21 @@ export default function HqPage() {
     { region, shopId, from, to },
   );
   const regions = ['all', ...new Set(visible.map((shop) => shop.region))];
+  const visibleSales = gift.sales.filter((sale) => visible.some((shop) => shop.id === sale.shopId));
   const giftForRole = giftAidForRole(
     readerRole,
     workflow.shopId,
     gift.donors,
-    gift.sales.filter((sale) => visible.some((shop) => shop.id === sale.shopId)),
+    visibleSales,
   );
-  const claim = hmrcGiftAidCsv(giftForRole.donors, giftForRole.sales);
-  const canExportGiftAid = giftForRole.donors.length > 0 || readerRole === 'hq_admin' || readerRole === 'chain_admin';
+  const claimSales = visibleSales.filter((sale) => {
+    if (!sale.donorId) return true;
+    const donor = gift.donors.find((row) => row.id === sale.donorId);
+    if (!donor) return true;
+    return canReadGiftAidDonor(readerRole, workflow.shopId, donor.shopId);
+  });
+  const claim = hmrcGiftAidCsv(giftForRole.donors, claimSales);
+  const canExportGiftAid = claimSales.length > 0 || giftForRole.donors.length > 0 || readerRole === 'hq_admin' || readerRole === 'chain_admin';
   const filteredAudit = audit.filter((row) => {
     const haystack = `${row.actor} ${row.action} ${row.subject} ${row.detail}`.toLowerCase();
     return haystack.includes(query.trim().toLowerCase());
@@ -66,8 +120,8 @@ export default function HqPage() {
   const banner = listingShellNotice(workflow);
 
   const changeRole = (id: string, role: StaffRole) => {
-    if (!can(staff.role, 'change_role')) {
-      setRoleNote(readOnlyReason(staff.role) ?? 'This role cannot change roles.');
+    if (!can(activeRole, 'change_role')) {
+      setRoleNote(readOnlyReason(activeRole) ?? 'This role cannot change roles.');
       return;
     }
     const row = roster.find((item) => item.id === id);
@@ -106,14 +160,16 @@ export default function HqPage() {
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#2d5a40]">Charity chain</p>
             <h1 className="mt-1 text-3xl font-bold tracking-tight text-[#122b1e]">HQ</h1>
           </div>
+          {demoMode && (
           <label className="text-sm font-medium text-stone-700">
             Practice role
             <select className="field-input" data-testid="practice-role" value={staff.role} onChange={(event) => staff.setRole(event.target.value as StaffRole)}>
               {staff.roles.map((role) => <option key={role} value={role}>{ROLE_LABEL[role]}</option>)}
             </select>
           </label>
+          )}
         </div>
-        {readOnlyReason(staff.role) && <p className="rounded-[24px] bg-[#e8f2ec] px-4 py-3 text-sm text-[#122b1e]">{readOnlyReason(staff.role)}</p>}
+        {readOnlyReason(activeRole) && <p className="rounded-[24px] bg-[#e8f2ec] px-4 py-3 text-sm text-[#122b1e]">{readOnlyReason(activeRole)}</p>}
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <label className="text-sm font-medium text-stone-700">Region
@@ -156,7 +212,7 @@ export default function HqPage() {
         <section className="rounded-[24px] bg-white p-4 shadow-card">
           <div className="flex items-center justify-between gap-3">
             <h2 className="font-semibold text-[#122b1e]">Shops</h2>
-            <button type="button" className="btn-secondary" disabled={!staff.allowed('download_report')} onClick={() => download('shop-comparison.csv', hqComparisonCsv(report))}>
+            <button type="button" className="btn-secondary" disabled={!can(activeRole, 'download_report')} onClick={() => download('shop-comparison.csv', hqComparisonCsv(report))}>
               CSV
             </button>
           </div>
@@ -196,6 +252,11 @@ export default function HqPage() {
             Claim value is 25% of net proceeds. The CSV matches the Charities Online donations schedule. Amount is the net proceeds, not the 25%. Marginn does not submit the claim.
           </p>
           <ul className="mt-3 space-y-2 text-sm">
+            {gift.sales.filter((sale) => visible.some((shop) => shop.id === sale.shopId)).length === 0 && (
+              <li className="rounded-2xl border border-dashed border-[#a3cbb3] p-3 text-stone-600">
+                No Gift Aid sales are ready for this shop yet. Mark a priced item as Gift Aid and link the donor declaration.
+              </li>
+            )}
             {gift.sales.filter((sale) => visible.some((shop) => shop.id === sale.shopId)).map((sale) => {
               const donor = gift.donors.find((row) => row.id === sale.donorId);
               const showDonor = donor != null && canReadGiftAidDonor(readerRole, workflow.shopId, donor.shopId);
@@ -218,7 +279,7 @@ export default function HqPage() {
             type="button"
             className="btn-primary mt-4 w-full"
             data-testid="gift-aid-export"
-            disabled={!staff.allowed('download_report') || !canExportGiftAid}
+            disabled={!can(activeRole, 'download_report') || !canExportGiftAid}
             onClick={() => download('hmrc-gift-aid-claim.csv', claim.csv)}
           >
             HMRC Gift Aid claim CSV
@@ -231,6 +292,9 @@ export default function HqPage() {
         <section id="roles" className="scroll-mt-28 rounded-[24px] bg-white p-4 shadow-card">
           <h2 className="font-semibold text-[#122b1e]">Roles</h2>
           <ul className="mt-3 space-y-3">
+            {roster.length === 0 && (
+              <li className="text-sm text-stone-600">No staff are listed for this shop yet.</li>
+            )}
             {roster.map((row) => (
               <li key={row.id} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto] sm:items-center">
                 <div>
@@ -240,7 +304,7 @@ export default function HqPage() {
                 <select
                   className="field-input sm:w-48"
                   value={row.role}
-                  disabled={!staff.allowed('change_role')}
+                  disabled={!can(activeRole, 'change_role')}
                   onChange={(event) => changeRole(row.id, event.target.value as StaffRole)}
                 >
                   {staff.roles.map((role) => <option key={role} value={role}>{ROLE_LABEL[role]}</option>)}

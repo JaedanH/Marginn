@@ -5,6 +5,7 @@ import Button from '../../../components/base/Button';
 import { useAuth } from '../../../context/AuthContext';
 import { supabase } from '../../../supabaseClient';
 import { useToast } from '../../../context/ToastContext';
+import { REFERRAL_ORDER_COLUMN, referralWhen } from '../../../lib/referralOrder';
 
 interface Referral {
   id: string;
@@ -39,7 +40,7 @@ export default function ReferPage() {
       .from('referrals')
       .select('*')
       .eq('referrer_user_id', user!.id)
-      .order('created_at', { ascending: false });
+      .order(REFERRAL_ORDER_COLUMN, { ascending: false });
 
     if (error) console.error('[referrals] fetch error', error);
 
@@ -81,7 +82,7 @@ export default function ReferPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-8 max-w-2xl">
+      <div className="space-y-8 max-w-2xl min-w-0 overflow-x-hidden">
         <div>
           <h1 className="text-3xl font-bold text-black">Refer a Friend</h1>
           <p className="text-gray-500 mt-1">Share Marginn and earn free scans</p>
@@ -126,8 +127,8 @@ export default function ReferPage() {
         {/* Your Code */}
         <Card className="p-6">
           <h2 className="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Your Referral Code</h2>
-          <div className="flex items-center gap-4">
-            <div className="bg-black text-white px-6 py-3 rounded-lg font-mono text-xl font-bold tracking-widest">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+            <div className="bg-black text-white px-4 py-3 rounded-lg font-mono text-lg sm:text-xl font-bold tracking-widest break-all">
               {referralCode}
             </div>
             <p className="text-sm text-gray-500">
@@ -137,7 +138,7 @@ export default function ReferPage() {
         </Card>
 
         {/* Stats */}
-        <div className="grid grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
           <Card className="p-4 text-center">
             <p className="text-2xl font-bold text-black">{referrals.length}</p>
             <p className="text-xs text-gray-500 mt-1">Total referrals</p>
@@ -167,17 +168,17 @@ export default function ReferPage() {
           ) : (
             <div className="divide-y divide-gray-100">
               {referrals.map((ref) => (
-                <div key={ref.id} className="flex items-center justify-between px-6 py-4">
-                  <div className="flex items-center gap-3">
+                <div key={ref.id} className="flex items-center justify-between gap-3 px-4 py-4 sm:px-6">
+                  <div className="flex min-w-0 items-center gap-3">
                     <div className="w-8 h-8 bg-gray-100 rounded-full flex items-center justify-center">
                       <i className="ri-user-line text-gray-400 text-sm"></i>
                     </div>
                     <div>
-                      <p className="text-sm font-medium text-black">
+                      <p className="truncate text-sm font-medium text-black">
                         {ref.referred_email ?? 'Anonymous'}
                       </p>
                       <p className="text-xs text-gray-400">
-                        {new Date(ref.created_at ?? ref.date_referred ?? Date.now()).toLocaleDateString('en-GB', {
+                        {new Date(referralWhen(ref)).toLocaleDateString('en-GB', {
                           day: 'numeric',
                           month: 'short',
                           year: 'numeric',

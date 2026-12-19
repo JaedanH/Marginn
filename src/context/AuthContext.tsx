@@ -121,12 +121,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const fetchProfile = useCallback(async (userId: string) => {
     setProfileLoading(true);
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('profiles')
         .select('*')
         .eq('id', userId)
         .maybeSingle();
+      if (error) {
+        console.error('[fetchProfile] failed', error);
+      }
       if (!data) {
+        const { data: sessionData } = await supabase.auth.getUser();
+        const email = sessionData.user?.email ?? '';
+        if (sessionData.user?.id === userId) {
+          const referralCode = userId.replace(/-/g, '').slice(0, 8).toUpperCase();
+          await supabase.from('profiles').upsert({
+            id: userId,
+            email,
+            plan: 'free',
+            scans_limit: 5,
+            scans_used_this_month: 0,
+            referral_code: referralCode,
+            scans_reset_date: firstOfNextUtcMonthIso(),
+          });
+          const retry = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
+          if (retry.data) {
+            let row = retry.data as UserProfile;
+            row = await maybeResetMonthlyScans(userId, row);
+            setProfile(row);
+            return;
+          }
+        }
         setProfile(null);
         return;
       }
