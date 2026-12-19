@@ -79,7 +79,7 @@ function testScannerHedgeModel(): string {
 const IDENTIFY_TIMEOUT_MS = 2200;
 const SECOND_PASS_TIMEOUT_MS = 4000;
 const SERVER_MAX_LONG_EDGE = 768;
-const IDENTIFY_LONG_EDGE = 384;
+const IDENTIFY_LONG_EDGE = 512;
 const RETRY_LONG_EDGE = 512;
 const VISION_OCR_TIMEOUT_MS = 1800;
 const EBAY_TIMEOUT_MS = 2200;
@@ -534,9 +534,17 @@ async function callIdentifyModel(
       console.warn("identify stream parse:", err instanceof Error ? err.message : "unknown");
     }
   }
-  // A second full identify is what turns a slow stream into a 5s scan.
-  console.warn("identify stream incomplete; skipping second identify call");
-  throw new Error("identify stream incomplete");
+  // Keep whatever the stream produced so the second pass can still run.
+  console.warn("identify stream incomplete; using partial result");
+  const partial = earlyPriceHint;
+  return {
+    brand_name: partial?.brand || "Unknown",
+    brand_confidence: partial?.confidence || 0,
+    item_type: partial?.itemType || "",
+    product_line: "",
+    colour: "",
+    item_type_bucket: "",
+  };
 }
 
 /** Non-stream fallback: the completed message carries the tool_use input object. */
@@ -615,8 +623,8 @@ async function callIdentifyModelJson(
 let identifyTtftMs = 0;
 let identifyUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
 
-let earlyPriceHint: { brand: string; itemType: string } | null = null;
-let earlyPriceStart: ((hint: { brand: string; itemType: string }) => void) | null = null;
+let earlyPriceHint: { brand: string; itemType: string; confidence: number } | null = null;
+let earlyPriceStart: ((hint: { brand: string; itemType: string; confidence: number }) => void) | null = null;
 
 async function ebayAppToken(): Promise<string | null> {
   if (ebayToken && Date.now() < ebayToken.expiresAtMs - 60_000) return ebayToken.value;
@@ -979,6 +987,14 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       logoConfidence: ocr.logoConfidence,
       catalogue,
     });
+    const streamedBrand = earlyPriceHint?.brand?.trim() ?? "";
+    if (!merged.brand && streamedBrand && streamedBrand.toLowerCase() !== "unknown") {
+      merged = {
+        brand: canonicalBrand(streamedBrand, catalogue) || streamedBrand,
+        confidence: earlyPriceHint?.confidence || readConfidence(modelRaw.brand_confidence) || 0.7,
+        source: "model",
+      };
+    }
 
     console.log(JSON.stringify({
       scanner: SCANNER_ID,
@@ -1320,6 +1336,11 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
             push(analysisEvent);
             const full = await finish();
             push({ event: "complete", data: { ...full, searchQuery, ai } });
+            const refinePending = shouldRefineBrand(
+              String(ai.brand_name ?? merged.brand ?? ""),
+              readConfidence(ai.brand_confidence),
+            );
+            if (!refinePending) return;
             try {
               const changed = await runSecondPass();
               if (changed) {

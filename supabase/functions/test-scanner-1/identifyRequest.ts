@@ -16,8 +16,9 @@ export function buildIdentifyRequest(input: {
   const body: Record<string, unknown> = {
     model: input.model,
     max_tokens: input.maxTokens ?? 160,
+    // The identify prefix is under the model minimum, so cache_control never writes.
     system: input.stream
-      ? [{ type: "text", text: IDENTIFY_PROMPT, cache_control: { type: "ephemeral" } }]
+      ? [{ type: "text", text: IDENTIFY_PROMPT }]
       : IDENTIFY_PROMPT,
     messages: [{ role: "user", content: input.content }],
   };

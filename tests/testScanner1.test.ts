@@ -93,13 +93,15 @@ describe("fast scanner query", () => {
     equal(normaliseItemBucket("MED"), "MED");
     equal(computeItemBucket({ brand: "Barbour", itemType: "jacket", brandTier: "B", modelBucket: "MED" }), "HIGH");
     equal(computeItemBucket({ brand: "Unknown", itemType: "t-shirt", brandTier: "", modelBucket: "MED" }), "LOW");
+    equal(computeItemBucket({ brand: "Unknown", itemType: "puffer jacket", brandTier: "", modelBucket: "MED" }), "MED");
+    equal(computeItemBucket({ brand: "Unknown", itemType: "overcoat", brandTier: "", modelBucket: null }), "MED");
     equal(computeItemBucket({ brand: "Zara", itemType: "dress", brandTier: "C", modelBucket: "MED" }), "MED");
     equal(correctItemType("drill", "Stanley", "STANLEY bottle"), "bottle");
   });
 
   test("tells the model that item_type_bucket is HIGH, MED or LOW", () => {
-    ok(IDENTIFY_PROMPT.includes("item_type_bucket is HIGH for premium or heritage, LOW for unbranded or value, otherwise MED."));
-    ok(IDENTIFY_PROMPT.includes("item_type is the specific item"));
+    ok(IDENTIFY_PROMPT.includes("item_type_bucket is HIGH, MED, or LOW."));
+    ok(IDENTIFY_PROMPT.includes("polo shirt"));
   });
 
   test("keeps one item type when the model mixes garment names", () => {
@@ -269,6 +271,10 @@ describe("fast scanner brand cues", () => {
     equal(brandFromOcrText("MAKITA 18V").brand, "Makita");
     equal(brandFromOcrText("PYREX").brand, "Pyrex");
     equal(brandFromOcrText("PRIMARK size 12").brand, "Primark");
+    equal(brandFromOcrText("ZARAWOMAN").brand, "Zara");
+    equal(brandFromOcrText("GEORGE AT ASDA").brand, "George");
+    equal(brandFromOcrText("PAULCOSTELLOE").brand, "Paul Costelloe");
+    equal(brandFromOcrText("MAKITA").brand, "Makita");
     equal(brandFromOcrText("GEORGE AT ASDA").brand, "George");
     equal(brandFromOcrText("PAUL COSTELLOE LONDON").brand, "Paul Costelloe");
     equal(brandFromOcrText("RADLEY LONDON").brand, "Radley");

@@ -207,17 +207,19 @@ export function createIdentifySseParser(now: () => number = () => Date.now()) {
   };
 }
 
-export function partialBrandAndType(text: string): { brand: string; itemType: string } | null {
+export function partialBrandAndType(text: string): { brand: string; itemType: string; confidence: number } | null {
   const brand = text.match(/"brand_name"\s*:\s*"([^"]+)"/)?.[1]?.trim() ?? "";
   const itemType = text.match(/"item_type"\s*:\s*"([^"]+)"/)?.[1]?.trim() ?? "";
+  const confidenceRaw = text.match(/"brand_confidence"\s*:\s*([0-9.]+)/)?.[1] ?? "";
+  const confidence = Number(confidenceRaw);
   if (!brand || !itemType) return null;
-  return { brand, itemType };
+  return { brand, itemType, confidence: Number.isFinite(confidence) ? confidence : 0 };
 }
 
 export async function readIdentifyStream(
   body: ReadableStream<Uint8Array> | null,
   timeoutMs: number,
-  onPartial?: (hint: { brand: string; itemType: string }) => void,
+  onPartial?: (hint: { brand: string; itemType: string; confidence: number }) => void,
 ): Promise<IdentifyStreamResult> {
   if (!body) return { text: "", ttftMs: 0, toolInput: null, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } };
   const reader = body.getReader();

@@ -179,7 +179,10 @@ export function brandFromOcrText(
     const needle = candidate.toLowerCase().trim();
     if (needle.length < 3) continue;
     const phrase = ` ${needle} `;
-    if (!hay.includes(phrase) && !hay.includes(` ${needle.replace(/'/g, "")} `)) continue;
+    const compactNeedle = needle.replace(/[^a-z0-9]+/g, "");
+    const compactHay = hay.replace(/[^a-z0-9]+/g, "");
+    const compactHit = compactNeedle.length >= 4 && compactHay.includes(compactNeedle);
+    if (!hay.includes(phrase) && !hay.includes(` ${needle.replace(/'/g, "")} `) && !compactHit) continue;
     if (needle.length > best.length) best = candidate;
   }
   if (!best) return { brand: "", confidence: 0 };

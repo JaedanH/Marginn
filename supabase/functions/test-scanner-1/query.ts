@@ -116,9 +116,9 @@ export function computeItemBucket(input: {
   const brand = input.brand.trim().toLowerCase();
   const tier = String(input.brandTier ?? "").trim().toUpperCase();
   const type = input.itemType.trim().toLowerCase();
-  if (!brand || brand === "unknown" || brand === "unbranded" || LOW_BUCKET_BRANDS.has(brand) || tier === "D") {
-    return "LOW";
-  }
+  const unbranded = !brand || brand === "unknown" || brand === "unbranded";
+  if (unbranded && /\b(coat|jacket|puffer|overcoat|outerwear|leather bag|handbag)\b/.test(type)) return "MED";
+  if (unbranded || LOW_BUCKET_BRANDS.has(brand) || tier === "D") return "LOW";
   const raw = String(input.modelBucket ?? "").trim().toUpperCase();
   if (raw === "HIGH" || raw === "LOW") return raw;
   if (tier === "A" || tier === "B" || HIGH_BUCKET_TYPES.has(type) || brand === "barbour") return "HIGH";
