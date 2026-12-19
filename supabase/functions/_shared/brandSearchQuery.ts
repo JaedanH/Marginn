@@ -116,7 +116,18 @@ export function buildPricingSearch(ai: Record<string, unknown>): PricingSearch {
   const rawUnusable = isPlaceholderBrand(rawBrand) || looksLikeItemDescription(rawBrand);
   const guess = storedGuess || (rawUnusable ? "" : rawBrand);
   const confidence = readConfidence(ai.brand_confidence);
-  const trusted = storedGuess === "" && guess !== "" && confidence >= BRAND_TRUST_CONFIDENCE;
+  // A saved brand_guess equal to a usable brand_name is the trusted brand written
+  // back for the next scan, not a low-confidence guess waiting on staff.
+  // A guess stored against Unknown / a description stays out of the price query.
+  const guessAgreesWithBrand =
+    storedGuess !== "" &&
+    !rawUnusable &&
+    storedGuess.toLowerCase() === rawBrand.toLowerCase();
+  const trusted =
+    !rawUnusable &&
+    guess !== "" &&
+    confidence >= BRAND_TRUST_CONFIDENCE &&
+    (storedGuess === "" || guessAgreesWithBrand);
 
   const explicitLine = attribute(ai.product_line) || attribute(ai.model_name) || attribute(ai.model);
   let itemType = attribute(ai.item_type);

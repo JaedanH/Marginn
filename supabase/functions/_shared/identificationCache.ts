@@ -21,6 +21,9 @@ export const IDENTIFICATION_PAYLOAD_KEYS = [
   "category",
   "era",
   "size_label",
+  "product_line",
+  "brand_guess",
+  "brand_needs_check",
 ] as const;
 
 export type IdentificationPayloadKey = (typeof IDENTIFICATION_PAYLOAD_KEYS)[number];

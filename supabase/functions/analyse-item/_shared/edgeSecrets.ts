@@ -48,6 +48,7 @@ const EBAY_APP_ID_ENV_NAMES = ["EBAY_APP_ID", "EBAY_FINDING_APP_ID"] as const;
 const EBAY_CERT_ID_ENV_NAMES = ["EBAY_CERT_ID", "EBAY_CERT_SECRET"] as const;
 const ANTHROPIC_ENV_NAMES = ["ANTHROPIC_API_KEY"] as const;
 const IMGBB_ENV_NAMES = ["IMGBB_API_KEY", "IMGBB_KEY"] as const;
+const GOOGLE_VISION_ENV_NAMES = ["GOOGLE_VISION_API_KEY"] as const;
 
 let startupLogged = false;
 
@@ -61,6 +62,7 @@ export function logEdgeSecretsAtStartup(fn = "edge"): void {
   const ebayCert = diag(EBAY_CERT_ID_ENV_NAMES);
   const anthropic = diag(ANTHROPIC_ENV_NAMES);
   const imgbb = diag(IMGBB_ENV_NAMES);
+  const googleVision = diag(GOOGLE_VISION_ENV_NAMES);
 
   console.log(
     `[edge-secrets] ${fn} startup`,
@@ -98,6 +100,13 @@ export function logEdgeSecretsAtStartup(fn = "edge"): void {
         length: imgbb.length,
         checked: [...IMGBB_ENV_NAMES],
       },
+      google_vision: {
+        present: googleVision.present,
+        source: googleVision.source,
+        prefix8: googleVision.prefix8,
+        length: googleVision.length,
+        checked: [...GOOGLE_VISION_ENV_NAMES],
+      },
     }),
   );
 }
@@ -112,7 +121,7 @@ export function scrapingBeeKey(): string {
 }
 
 export function scrapingBeeKeyRequired(): string {
-  const { value, source } = readFirstSecret(SCRAPINGBEE_ENV_NAMES);
+  const { value } = readFirstSecret(SCRAPINGBEE_ENV_NAMES);
   if (!value) {
     throw new Error(
       "SCRAPINGBEE_API_KEY missing — set it in Supabase Edge Function secrets",
@@ -155,6 +164,15 @@ export function anthropicKeyOptional(): string {
 
 export function imgbbKey(): string {
   return readFirstSecret(IMGBB_ENV_NAMES).value;
+}
+
+/** Optional. Empty when unset — Google Vision refinement is skipped. */
+export function googleVisionKey(): string {
+  return readFirstSecret(GOOGLE_VISION_ENV_NAMES).value;
+}
+
+export function googleVisionKeyDiag(): EdgeSecretDiag {
+  return diag(GOOGLE_VISION_ENV_NAMES);
 }
 
 logEdgeSecretsAtStartup("shared");

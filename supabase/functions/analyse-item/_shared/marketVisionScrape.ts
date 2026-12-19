@@ -10,8 +10,16 @@ import {
 } from "./edgeSecrets.ts";
 
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
-const VISION_MODEL = "claude-sonnet-4-20250514";
-const SCRAPE_TIMEOUT_MS = 18_000;
+/** Live analyse-item model. The parent `_shared` copy keeps the older id for whitelist scrapes. */
+export const VISION_MODEL = "claude-sonnet-4-6";
+/** Vinted/Depop ScrapingBee cap. eBay Browse uses its own timeout in ebayBrowseApi. */
+export const SCRAPE_TIMEOUT_MS = 8_000;
+/** Min regex prices before skipping the screenshot and Claude vision call. */
+export const HTML_FAST_PATH_MIN_PRICES = 3;
+
+export function shouldUseHtmlPriceFastPath(priceCount: number): boolean {
+  return priceCount >= HTML_FAST_PATH_MIN_PRICES;
+}
 
 export type PriceExtractionMethod = "vision" | "regex_fallback" | "finding_api" | "browse_api";
 
@@ -320,7 +328,7 @@ function keywordsFromEbaySearchUrl(searchUrl: string): string {
 }
 
 /**
- * eBay: Finding API `findCompletedItems`. Vinted/Depop: ScrapingBee vision + HTML fallback.
+ * eBay: Browse API active listings. Vinted/Depop: HTML prices first, screenshot vision only when that misses.
  */
 export async function extractPlatformMarketData(args: {
   platform: "ebay" | "vinted" | "depop";
@@ -344,6 +352,20 @@ export async function extractPlatformMarketData(args: {
     });
   }
 
+  // HTML is usually a few seconds. Screenshot + Claude vision is the slow path.
+  const html = await scrapePageHtml(searchUrl);
+  const htmlPrices = platform === "vinted" ? regexVinted(html) : regexDepop(html);
+  if (shouldUseHtmlPriceFastPath(htmlPrices.length)) {
+    console.log(`[marketVision] ${platform}: HTML fast path (${htmlPrices.length} prices)`);
+    return {
+      platform,
+      prices: deriveMarketPrices(htmlPrices),
+      listings: [],
+      method: "regex_fallback",
+      soldCount: 0,
+    };
+  }
+
   const selectors = PLATFORM_SCREENSHOT_SELECTORS[platform];
 
   let screenshotB64: string | null = null;
@@ -356,7 +378,7 @@ export async function extractPlatformMarketData(args: {
   }
 
   if (screenshotB64) {
-    let listings = applyRelevance(
+    const listings = applyRelevance(
       await extractListingsFromScreenshot(screenshotB64, platform),
       brandName,
       itemType,
@@ -372,17 +394,14 @@ export async function extractPlatformMarketData(args: {
         soldCount: soldCount || listings.length,
       };
     }
-    console.log(`[marketVision] ${platform}: vision returned 0 listings, regex fallback`);
+    console.log(`[marketVision] ${platform}: vision returned 0 listings, using HTML prices`);
   } else {
-    console.log(`[marketVision] ${platform}: screenshot failed, regex fallback`);
+    console.log(`[marketVision] ${platform}: screenshot failed, using HTML prices`);
   }
 
-  const html = await scrapePageHtml(searchUrl);
-  const prices =
-    platform === "vinted" ? regexVinted(html) : regexDepop(html);
   return {
     platform,
-    prices,
+    prices: deriveMarketPrices(htmlPrices),
     listings: [],
     method: "regex_fallback",
     soldCount: 0,

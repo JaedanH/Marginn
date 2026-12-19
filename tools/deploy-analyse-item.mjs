@@ -31,6 +31,30 @@ function walk(dir, rel) {
 }
 walk(fnDir, "");
 
+// index.ts imports ../_shared/brandSearchQuery.ts. A bundle of only the
+// analyse-item folder would boot without the PR #9 brand rules.
+const seen = new Set(files.map((f) => f.name));
+function addParentImports(content, fromDir) {
+  for (const match of content.matchAll(/from\s+["'](\.\.\/[^"']+\.ts)["']/g)) {
+    const spec = match[1];
+    const abs = path.normalize(path.join(fromDir, spec));
+    const uploadName = path.relative(fnDir, abs).split(path.sep).join("/");
+    if (seen.has(uploadName)) continue;
+    if (!fs.existsSync(abs)) {
+      console.error("missing import", spec, "->", abs);
+      process.exit(1);
+    }
+    const imported = fs.readFileSync(abs, "utf8");
+    seen.add(uploadName);
+    files.push({ name: uploadName, content: imported });
+    addParentImports(imported, path.dirname(abs));
+  }
+}
+for (const file of [...files]) {
+  const fromDir = path.dirname(path.join(fnDir, file.name));
+  addParentImports(file.content, fromDir);
+}
+
 console.log("deploying files:", files.map((f) => f.name).join(", "));
 
 const form = new FormData();

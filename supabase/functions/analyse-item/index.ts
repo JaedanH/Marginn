@@ -3,7 +3,8 @@
  * Edge secrets: ANTHROPIC_API_KEY, EBAY_APP_ID + EBAY_CERT_ID (Browse API), SCRAPINGBEE_API_KEY (Vinted/Depop only),
  * SUPABASE_URL, SUPABASE_ANON_KEY,
  * SUPABASE_SERVICE_ROLE_KEY (required for `scan_identification_cache` + reliable `scans` insert + **plan RPM / `rate_limit_consume`**),
- * optional IMGBB_API_KEY (preferred; IMGBB_KEY fallback). Startup logs key prefix8 via `_shared/edgeSecrets.ts`.
+ * optional IMGBB_API_KEY (preferred; IMGBB_KEY fallback),
+ * optional GOOGLE_VISION_API_KEY (WEB_DETECTION search query refinement after Claude Vision; skipped when unset).
  */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -15,6 +16,7 @@ import {
   mergeIdentificationFromCache,
   pickIdentificationPayload,
 } from "./_shared/identificationCache.ts";
+import { isValidFingerprintId, itemFingerprintFromAi } from "./_shared/generateFingerprintId.ts";
 import { browserPreflightResponse, corsHeadersForRequest, jsonResponse } from "./_shared/cors.ts";
 import { pickBody } from "./_shared/sanitizeBody.ts";
 import { validateScanImageInput, type ValidatedScanImage } from "./_shared/imageValidation.ts";
@@ -26,14 +28,20 @@ import { calculateMScore, mScoreTierFromBrandRow } from "./_shared/calculateMSco
 import {
   MIN_EBAY_SOLD_COMPS_FOR_DISPLAY,
   resolveEbayCompCount,
+  shouldSkipVintedDepop,
   shouldSuppressResaleDisplay,
 } from "./_shared/ebayCompsTrust.ts";
-import { deriveMarketPrices, extractPlatformMarketData } from "./_shared/marketVisionScrape.ts";
+import { buildPricingSearch, readConfidence, type PricingSearch } from "../_shared/brandSearchQuery.ts";
+import { deriveMarketPrices, extractPlatformMarketData, type MarketListing, type PlatformMarketResult } from "./_shared/marketVisionScrape.ts";
 import {
   collectComparableDiscards,
   findBestComparables,
   type FindBestComparablesResult,
 } from "./_shared/findBestComparables.ts";
+import {
+  refineSearchQueryWithGoogleVision,
+  withPlatformTimeout,
+} from "./_shared/scanPipeline.ts";
 import {
   anthropicKey,
   ebayAppIdDiag,
@@ -42,7 +50,6 @@ import {
   logEdgeSecretsAtStartup,
   scrapingBeeKeyDiag,
 } from "./_shared/edgeSecrets.ts";
-import { buildPricingSearch, readConfidence } from "../_shared/brandSearchQuery.ts";
 import {
   buildCompletePipelineReport,
   buildFailedReport,
@@ -117,8 +124,47 @@ const ANALYSE_ITEM_BODY_KEYS = [
   "partner_shop_id",
   "partnerShopId",
   "images",
+  "fingerprint_id",
+  "fingerprint",
+  "compare_identify_only",
+  "compare_pipeline_mode",
+  "compare_dry_run",
   "charity_floor",
 ] as const;
+
+function isServiceRoleRequest(req: Request): boolean {
+  const auth = (req.headers.get("Authorization") ?? req.headers.get("authorization") ?? "").trim();
+  if (!auth.startsWith("Bearer ")) return false;
+  const token = auth.slice("Bearer ".length).trim();
+  if (!token) return false;
+
+  // Exact match against injected service key (primary path).
+  const serviceKey = (
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ??
+    Deno.env.get("SB_KEY") ??
+    ""
+  ).trim();
+  if (serviceKey && token === serviceKey) return true;
+
+  // Fallback: decode JWT and check role claim (handles whitespace/encoding diffs).
+  try {
+    const parts = token.split(".");
+    if (parts.length < 2) return false;
+    const pad = parts[1].length % 4;
+    const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/") + (pad ? "=".repeat(4 - pad) : "");
+    const payload = JSON.parse(atob(padded)) as { role?: string; ref?: string };
+    const projectRef = (Deno.env.get("SUPABASE_URL") ?? "").match(/\/\/([^.]+)\./)?.[1] ?? "";
+    return payload.role === "service_role" && (!projectRef || !payload.ref || payload.ref === projectRef);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Schema version for `item_fingerprints.cached_result` payloads.
+ * v3 drops v2 rows: those were keyed off description-style brand text.
+ */
+const FINGERPRINT_RESULT_CACHE_SCHEMA_VERSION = 3;
 
 /** Same multipliers as `src/pages/scan/page.tsx` — used when live eBay median is missing. */
 const CONDITION_MULTIPLIER: Record<string, number> = {
@@ -289,7 +335,32 @@ function parseAiJsonObject(rawText: string): Record<string, unknown> {
   return JSON.parse(cleaned) as Record<string, unknown>;
 }
 
-const VISION_MODEL = "claude-sonnet-4-20250514";
+interface PricedIdentification {
+  ai: Record<string, unknown>;
+  pricing: PricingSearch;
+  /** Trusted brand, or "Unknown" when the read should not enter the price query. */
+  brandName: string;
+}
+
+/** Normalise vision JSON with brandSearchQuery. Low-confidence brands stay in brand_guess. */
+function applyPricingFields(ai: Record<string, unknown>): PricedIdentification {
+  const pricing = buildPricingSearch(ai);
+  const brandName = pricing.brand || "Unknown";
+  return {
+    pricing,
+    brandName,
+    ai: {
+      ...ai,
+      brand_name: brandName,
+      brand_guess: pricing.brandGuess,
+      product_line: pricing.productLine,
+      brand_needs_check: pricing.brandNeedsCheck,
+      brand_confidence: readConfidence(ai.brand_confidence),
+    },
+  };
+}
+
+const VISION_MODEL = "claude-sonnet-4-6";
 
 const VISION_PROMPT = `You are an expert vintage and streetwear grader. You may receive 1–3 photos of the same clothing item from different angles — treat them as one item and merge your conclusions into a single assessment.
 
@@ -297,6 +368,7 @@ CRITICAL for brand_name:
 - Read every visible word: neck/care labels, chest/back prints, sleeve tags, tongue/heel text on shoes, wash tags, size tabs.
 - If you can read ANY brand-like text (Nike, Carhartt, "Champion", team names, spellings), use that exact string for brand_name — do NOT output "Unknown" while legible branding exists.
 - brand_name is ONLY the brand. Never put a description, item type, colour, or the words "brand unclear" in brand_name.
+- If only a team, league, or collaboration is visible, put that in sub_brand and put the parent brand in brand_name when you know it.
 - If truly no readable brand, set brand_name to "Unknown" and brand_confidence below 0.4. Still fill item_type, category, colour, gender, and product_line from the photo.
 - If the brand is partly readable or you are guessing, keep your best brand_name but set brand_confidence below 0.7.
 
@@ -446,9 +518,16 @@ interface FinishScanArgs {
   searchQuery: string;
   scanId: string;
   imageUrl: string;
-  /** SHA-256 hex of scan image base64 (cache key + UI fingerprint). */
+  /** Item fingerprint ID (XXX-XXXXXX) for UI + item_fingerprints lookup. */
   fingerprint: string | null;
+  /** SHA-256 hex of scan image bytes — identification cache only. */
+  imageFingerprint?: string | null;
   identificationFromCache?: boolean;
+  claudeSearchQuery?: string;
+  queryRefinedByGoogleVision?: boolean;
+  googleVisionQueryConfidence?: number;
+  googleVisionProductName?: string | null;
+  compareDryRun?: boolean;
 }
 
 async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<string, unknown>> {
@@ -459,14 +538,20 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     bodyUserId,
     aiResult,
     brandName,
-    searchQuery,
+    searchQuery: initialSearchQuery,
     scanId,
     imageUrl,
     fingerprint,
     identificationFromCache = false,
+    claudeSearchQuery,
+    queryRefinedByGoogleVision = false,
+    googleVisionQueryConfidence = 0,
+    googleVisionProductName = null,
+    compareDryRun = false,
   } = args;
 
-  const encodedQuery = encodeURIComponent(searchQuery);
+  let effectiveSearchQuery = initialSearchQuery;
+  const encodedQuery = encodeURIComponent(effectiveSearchQuery);
 
   const ebayUrl = `https://www.ebay.co.uk/sch/i.html?_nkw=${encodedQuery}&LH_Sold=1&LH_Complete=1`;
   const vintedUrl = `https://www.vinted.co.uk/catalog?search_text=${encodedQuery}&order=relevance`;
@@ -515,29 +600,56 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     .filter(Boolean)
     .join(" ");
   const trustedBrandLookup = brandName !== "Unknown" && brandName !== "Unknown brand";
+  const comparableBrand = trustedBrandLookup ? brandName : "";
 
-  const [brandResult, ebayMarket] = await Promise.all([
-    (trustedBrandLookup
-      ? supabase
-        .from("brands")
-        .select("brand_name, brand_tier, baseline_resale_gbp, vinted_min, vinted_max, ebay_min, ebay_max, depop_min, depop_max, display_tier")
-        .ilike("brand_name", brandName)
-        .limit(1)
-      : Promise.resolve({ data: [] as Record<string, unknown>[] | null, error: null }))
-      .then(
-        (value) => ({ status: "fulfilled" as const, value }),
-        (reason) => ({ status: "rejected" as const, reason }),
-      ),
-    extractPlatformMarketData({
-      platform: "ebay",
-      searchUrl: ebayUrl,
-      searchKeywords: searchQuery,
-      brandName: trustedBrandLookup ? brandName : "",
-      itemType: itemTypeForRelevance,
-    }).then(
+  const emptyPlatform = (platform: "ebay" | "vinted" | "depop"): PlatformMarketResult => ({
+    platform,
+    prices: [],
+    listings: [],
+    method: platform === "ebay" ? "browse_api" : "regex_fallback",
+    soldCount: 0,
+    ...(platform === "ebay" ? { lowConfidence: true, averageSoldPrice: null } : {}),
+  });
+
+  const scrapePlatform = async (platform: "ebay" | "vinted" | "depop", searchUrl: string) => {
+    try {
+      return await withPlatformTimeout(
+        platform,
+        extractPlatformMarketData({
+          platform,
+          searchUrl,
+          searchKeywords: effectiveSearchQuery,
+          brandName: comparableBrand,
+          itemType: itemTypeForRelevance,
+        }),
+      );
+    } catch (e) {
+      console.warn(
+        "[Pipeline] platform scrape failed — continuing with other platforms",
+        platform,
+        e instanceof Error ? e.message : "unknown",
+      );
+      return emptyPlatform(platform);
+    }
+  };
+
+  const settled = <T>(promise: Promise<T>) =>
+    promise.then(
       (value) => ({ status: "fulfilled" as const, value }),
       (reason) => ({ status: "rejected" as const, reason }),
-    ),
+    );
+
+  const [brandResult, ebayMarket] = await Promise.all([
+    settled(Promise.resolve(
+      trustedBrandLookup
+        ? supabase
+          .from("brands")
+          .select("brand_name, brand_tier, baseline_resale_gbp, vinted_min, vinted_max, ebay_min, ebay_max, depop_min, depop_max, display_tier")
+          .ilike("brand_name", brandName)
+          .limit(1)
+        : { data: [] as Record<string, unknown>[] | null, error: null },
+    )),
+    settled(scrapePlatform("ebay", ebayUrl)),
   ]);
 
   const ebayPreviewCount = ebayMarket.status === "fulfilled"
@@ -547,52 +659,41 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
       ebayMarket.value.soldCount ?? 0,
     )
     : 0;
-  // Vinted and Depop go through ScrapingBee and can take the full scrape timeout.
-  // Skip them when eBay Browse already has enough listings. The eBay asking sample,
-  // and any labelled asking-to-sold estimate built from it, stays the price.
-  const [vintedMarket, depopMarket] = ebayPreviewCount >= MIN_EBAY_SOLD_COMPS_FOR_DISPLAY
+  // Enough eBay comps already price the item. Vinted/Depop HTML is only fetched
+  // when that sample is thin, and then under the platform timeout plus the HTML fast path.
+  const skipSecondary = shouldSkipVintedDepop(ebayPreviewCount);
+  if (skipSecondary) {
+    console.log("[Pipeline] skipping Vinted/Depop — eBay comps", ebayPreviewCount);
+  }
+  const [vintedMarket, depopMarket] = skipSecondary
     ? [
-      {
-        status: "fulfilled" as const,
-        value: {
-          platform: "vinted" as const,
-          prices: [] as number[],
-          listings: [],
-          method: "regex_fallback" as const,
-          soldCount: 0,
-        },
-      },
-      {
-        status: "fulfilled" as const,
-        value: {
-          platform: "depop" as const,
-          prices: [] as number[],
-          listings: [],
-          method: "regex_fallback" as const,
-          soldCount: 0,
-        },
-      },
+      { status: "fulfilled" as const, value: emptyPlatform("vinted") },
+      { status: "fulfilled" as const, value: emptyPlatform("depop") },
     ]
     : await Promise.all([
-      extractPlatformMarketData({
-        platform: "vinted",
-        searchUrl: vintedUrl,
-        brandName: trustedBrandLookup ? brandName : "",
-        itemType: itemTypeForRelevance,
-      }).then(
-        (value) => ({ status: "fulfilled" as const, value }),
-        (reason) => ({ status: "rejected" as const, reason }),
-      ),
-      extractPlatformMarketData({
-        platform: "depop",
-        searchUrl: depopUrl,
-        brandName: trustedBrandLookup ? brandName : "",
-        itemType: itemTypeForRelevance,
-      }).then(
-        (value) => ({ status: "fulfilled" as const, value }),
-        (reason) => ({ status: "rejected" as const, reason }),
-      ),
+      settled(scrapePlatform("vinted", vintedUrl)),
+      settled(scrapePlatform("depop", depopUrl)),
     ]);
+
+  let ebayM = ebayMarket.status === "fulfilled"
+    ? ebayMarket.value
+    : emptyPlatform("ebay");
+  let vintedM = vintedMarket.status === "fulfilled"
+    ? vintedMarket.value
+    : emptyPlatform("vinted");
+  let depopM = depopMarket.status === "fulfilled"
+    ? depopMarket.value
+    : emptyPlatform("depop");
+
+  if (ebayMarket.status === "rejected") {
+    console.error("[Pipeline] eBay pipeline error:", ebayMarket.reason);
+  }
+  if (vintedMarket.status === "rejected") {
+    console.error("[Pipeline] Vinted pipeline error:", vintedMarket.reason);
+  }
+  if (depopMarket.status === "rejected") {
+    console.error("[Pipeline] Depop pipeline error:", depopMarket.reason);
+  }
 
   let brandData: Record<string, unknown> | null = null;
   if (brandResult.status === "fulfilled") {
@@ -604,34 +705,6 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     brandData = data && data.length > 0 ? data[0] : null;
   }
   console.log("Brand data found:", !!brandData);
-
-  const ebayM = ebayMarket.status === "fulfilled"
-    ? ebayMarket.value
-    : {
-      platform: "ebay" as const,
-      prices: [],
-      listings: [],
-      method: "browse_api" as const,
-      soldCount: 0,
-      lowConfidence: true,
-      averageSoldPrice: null,
-    };
-  const vintedM = vintedMarket.status === "fulfilled"
-    ? vintedMarket.value
-    : { platform: "vinted" as const, prices: [], listings: [], method: "regex_fallback" as const, soldCount: 0 };
-  const depopM = depopMarket.status === "fulfilled"
-    ? depopMarket.value
-    : { platform: "depop" as const, prices: [], listings: [], method: "regex_fallback" as const, soldCount: 0 };
-
-  if (ebayMarket.status === "rejected") {
-    console.error("[marketVision] eBay pipeline error:", ebayMarket.reason);
-  }
-  if (vintedMarket.status === "rejected") {
-    console.error("[marketVision] Vinted pipeline error:", vintedMarket.reason);
-  }
-  if (depopMarket.status === "rejected") {
-    console.error("[marketVision] Depop pipeline error:", depopMarket.reason);
-  }
 
   const condRawEarly = String(aiResult.condition_grade ?? "GOOD").toUpperCase();
   const condGradeEarly = [
@@ -647,16 +720,17 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     : "GOOD";
 
   let comparablesResult: FindBestComparablesResult | null = null;
-  const comparableBrand = trustedBrandLookup ? brandName : "";
+  const comparableItemDetails = {
+    brand: comparableBrand,
+    type: itemTypeForRelevance,
+    colour: String(aiResult.colour ?? ""),
+    condition: condGradeEarly,
+    size: String(aiResult.size_label ?? ""),
+  };
+
   try {
     comparablesResult = findBestComparables(
-      {
-        brand: comparableBrand,
-        type: itemTypeForRelevance,
-        colour: String(aiResult.colour ?? ""),
-        condition: condGradeEarly,
-        size: String(aiResult.size_label ?? ""),
-      },
+      comparableItemDetails,
       ebayM.listings,
       vintedM.listings,
       depopM.listings,
@@ -681,15 +755,10 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
         },
       }),
     );
-    if (serviceKey && comparablesResult) {
+
+    if (serviceKey && comparablesResult && !compareDryRun) {
       const discards = collectComparableDiscards(
-        {
-          brand: comparableBrand,
-          type: itemTypeForRelevance,
-          colour: String(aiResult.colour ?? ""),
-          condition: condGradeEarly,
-          size: String(aiResult.size_label ?? ""),
-        },
+        comparableItemDetails,
         ebayM.listings,
         vintedM.listings,
         depopM.listings,
@@ -713,7 +782,7 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     }
   } catch (e) {
     console.error(
-      "[findBestComparables] failed — continuing with raw market averages",
+      "[Pipeline] findBestComparables failed — continuing with raw market averages",
       e instanceof Error ? e.message : "unknown",
     );
   }
@@ -922,19 +991,21 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
   }
 
   const charityFloor = body.charity_floor === true;
-  const canTryScanInsert = supabaseUrl && (serviceKey || anonKey);
-  const shouldPersistScan = Boolean(insertUserId) && !charityFloor;
+  const canTryScanInsert = supabaseUrl && (serviceKey || anonKey) && !compareDryRun;
+  const shouldPersistScan = Boolean(insertUserId) && !compareDryRun && !charityFloor;
   let scanPersist:
     | { ok: true }
     | { ok: false; skipped: true; reason: string }
     | { ok: false; error: { code: string; message: string } };
   let shareToken: string | null = null;
 
-  if (!canTryScanInsert) {
-    console.error("CRITICAL: Supabase URL or public key missing — scan row not persisted");
-    scanPersist = { ok: false, skipped: true, reason: "missing_supabase_url_or_anon_key" };
+  if (compareDryRun) {
+    scanPersist = { ok: false, skipped: true, reason: "compare_dry_run" };
   } else if (charityFloor) {
     scanPersist = { ok: false, skipped: true, reason: "charity_floor" };
+  } else if (!canTryScanInsert) {
+    console.error("CRITICAL: Supabase URL or public key missing — scan row not persisted");
+    scanPersist = { ok: false, skipped: true, reason: "missing_supabase_url_or_anon_key" };
   } else if (!shouldPersistScan) {
     console.warn(
       "Skipping scans insert: could not resolve user_id (Bearer JWT sub / getUser / body user_id with service role).",
@@ -966,6 +1037,7 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
       decision: listingDecision,
       image_url: imageUrl || null,
     };
+    if (fingerprint) scanRecord.fingerprint = fingerprint;
     if (partnerShopIdForRow) scanRecord.partner_shop_id = partnerShopIdForRow;
 
     console.log("scans INSERT attempt", {
@@ -1033,7 +1105,7 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     }
   }
 
-  if (!charityFloor && cacheListings.length > 0 && supabaseUrl && (serviceKey || insertUserId)) {
+  if (cacheListings.length > 0 && supabaseUrl && (serviceKey || insertUserId) && !compareDryRun && !charityFloor) {
     const rows = cacheListings.map((l) => ({
       scan_id: scanId,
       platform: l.platform,
@@ -1084,7 +1156,18 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     ai: aiResult,
     brand: brandData,
     livePrices,
-    searchQuery,
+    searchQuery: effectiveSearchQuery,
+    search_query_original:
+      queryRefinedByGoogleVision && claudeSearchQuery
+        ? claudeSearchQuery
+        : undefined,
+    search_query_web_optimized: queryRefinedByGoogleVision,
+    google_vision_used: queryRefinedByGoogleVision,
+    google_vision_confidence: queryRefinedByGoogleVision
+      ? googleVisionQueryConfidence
+      : null,
+    product_name: googleVisionProductName,
+    optimised_query: effectiveSearchQuery,
     scanId,
     imageUrl,
     margin,
@@ -1180,6 +1263,408 @@ async function upsertIdentificationCache(
   else console.log("scan_identification_cache upsert ok");
 }
 
+interface ItemFingerprintCacheRow {
+  fingerprint_id: string;
+  brand: string;
+  item_type: string | null;
+  colour: string | null;
+  condition: string | null;
+  average_price: number | null;
+  scan_count: number;
+  cached_result: Record<string, unknown>;
+  cached_result_schema_version: number;
+  product_name?: string | null;
+  optimised_query?: string | null;
+  google_vision_confidence?: number | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+function isFingerprintCachedResultUsable(row: {
+  cached_result: unknown;
+  cached_result_schema_version: unknown;
+}): row is ItemFingerprintCacheRow {
+  if (Number(row.cached_result_schema_version) !== FINGERPRINT_RESULT_CACHE_SCHEMA_VERSION) {
+    return false;
+  }
+  const raw = row.cached_result;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const cached = raw as Record<string, unknown>;
+  const ai = cached.ai;
+  if (!ai || typeof ai !== "object" || Array.isArray(ai)) return false;
+  return typeof cached.m_score === "number" || cached.comparables != null || cached.margin != null;
+}
+
+function pickFingerprintCachedResult(full: Record<string, unknown>): Record<string, unknown> {
+  const {
+    scanId: _scanId,
+    share_token: _shareToken,
+    scanPersist: _scanPersist,
+    sold_comp_previews: _soldCompPreviews,
+    scraped_at: _scrapedAt,
+    pipeline_report: _pipelineReport,
+    pipeline_primary_code: _pipelinePrimaryCode,
+    pipeline_issue_category: _pipelineIssueCategory,
+    ...rest
+  } = full;
+  return rest;
+}
+
+async function tryLoadItemFingerprintCache(
+  supabase: SupabaseClient,
+  opts: { embeddingHash?: string | null; fingerprintId?: string | null },
+): Promise<ItemFingerprintCacheRow | null> {
+  const selectCols =
+    "fingerprint_id, brand, item_type, colour, condition, average_price, scan_count, cached_result, cached_result_schema_version, product_name, optimised_query, google_vision_confidence, metadata";
+
+  if (opts.embeddingHash) {
+    const { data, error } = await supabase
+      .from("item_fingerprints")
+      .select(selectCols)
+      .eq("embedding_hash", opts.embeddingHash)
+      .not("cached_result", "is", null)
+      .maybeSingle();
+    if (error) {
+      console.warn("item_fingerprints lookup (embedding_hash):", error.message);
+    } else if (data && isFingerprintCachedResultUsable(data)) {
+      return data as ItemFingerprintCacheRow;
+    }
+  }
+
+  const fpId = opts.fingerprintId?.trim().toUpperCase() ?? "";
+  if (fpId && isValidFingerprintId(fpId)) {
+    const { data, error } = await supabase
+      .from("item_fingerprints")
+      .select(selectCols)
+      .eq("fingerprint_id", fpId)
+      .not("cached_result", "is", null)
+      .maybeSingle();
+    if (error) {
+      console.warn("item_fingerprints lookup (fingerprint_id):", error.message);
+    } else if (data && isFingerprintCachedResultUsable(data)) {
+      return data as ItemFingerprintCacheRow;
+    }
+  }
+
+  return null;
+}
+
+async function recordFingerprintCacheHit(
+  supabase: SupabaseClient,
+  fingerprintId: string,
+  currentScanCount: number,
+): Promise<void> {
+  const { error } = await supabase
+    .from("item_fingerprints")
+    .update({
+      scan_count: Math.max(1, currentScanCount) + 1,
+      last_seen: new Date().toISOString(),
+    })
+    .eq("fingerprint_id", fingerprintId);
+  if (error) console.warn("item_fingerprints scan_count update:", error.message);
+}
+
+async function saveItemFingerprintResult(
+  supabase: SupabaseClient,
+  args: {
+    fingerprintId: string;
+    brandName: string;
+    aiResult: Record<string, unknown>;
+    embeddingHash: string | null;
+    fullResult: Record<string, unknown>;
+    averagePrice: number | null;
+    productName?: string | null;
+    optimisedQuery?: string | null;
+    googleVisionConfidence?: number;
+  },
+): Promise<void> {
+  const now = new Date().toISOString();
+  const gvConf =
+    typeof args.googleVisionConfidence === "number"
+      ? args.googleVisionConfidence
+      : typeof args.aiResult.google_vision_confidence === "number"
+        ? Number(args.aiResult.google_vision_confidence)
+        : null;
+  const row = {
+    fingerprint_id: args.fingerprintId,
+    brand: args.brandName,
+    item_type: String(args.aiResult.item_type ?? ""),
+    colour: String(args.aiResult.colour ?? args.aiResult.color ?? ""),
+    condition: String(args.aiResult.condition_grade ?? "GOOD"),
+    average_price: args.averagePrice,
+    embedding_hash: args.embeddingHash,
+    product_name: (args.productName ?? String(args.aiResult.product_name ?? "")) || null,
+    optimised_query: args.optimisedQuery ?? null,
+    google_vision_confidence: gvConf,
+    cached_result: pickFingerprintCachedResult(args.fullResult),
+    cached_result_schema_version: FINGERPRINT_RESULT_CACHE_SCHEMA_VERSION,
+    last_seen: now,
+    metadata: {
+      item_type_bucket: args.aiResult.item_type_bucket ?? null,
+      sub_brand: args.aiResult.sub_brand ?? null,
+      size_label: args.aiResult.size_label ?? null,
+      google_vision_confidence: gvConf,
+      product_name: args.productName ?? args.aiResult.product_name ?? null,
+      optimised_query: args.optimisedQuery ?? null,
+      identification_source: args.aiResult.identification_source ?? null,
+    },
+  };
+
+  const { data: existing, error: selectErr } = await supabase
+    .from("item_fingerprints")
+    .select("scan_count")
+    .eq("fingerprint_id", args.fingerprintId)
+    .maybeSingle();
+
+  if (selectErr) {
+    console.warn("item_fingerprints select before save:", selectErr.message);
+  }
+
+  if (existing) {
+    const { error } = await supabase
+      .from("item_fingerprints")
+      .update(row)
+      .eq("fingerprint_id", args.fingerprintId);
+    if (error) console.warn("item_fingerprints update:", error.message);
+    else console.log("item_fingerprints saved (update)", args.fingerprintId);
+    return;
+  }
+
+  const { error } = await supabase.from("item_fingerprints").insert({
+    ...row,
+    scan_count: 1,
+    created_at: now,
+  });
+  if (error) console.warn("item_fingerprints insert:", error.message);
+  else console.log("item_fingerprints saved (insert)", args.fingerprintId);
+}
+
+async function deliverFingerprintCachedScan(args: {
+  req: Request;
+  body: Record<string, unknown>;
+  jwtUserId: string | null;
+  bodyUserId: string | undefined;
+  scanId: string;
+  primaryB64: string;
+  fingerprintId: string;
+  cachedResult: Record<string, unknown>;
+  streamWanted: boolean;
+  adminStreak: SupabaseClient | null;
+  streakUserId: string | null;
+}): Promise<Response> {
+  const {
+    req,
+    body,
+    jwtUserId,
+    bodyUserId,
+    scanId,
+    primaryB64,
+    fingerprintId,
+    cachedResult,
+    streamWanted,
+  } = args;
+
+  const cors = corsHeadersForRequest(req);
+  const priced = applyPricingFields({ ...(cachedResult.ai as Record<string, unknown>) });
+  const aiResult = priced.ai;
+  const brandName = priced.brandName;
+  const charityFloor = body.charity_floor === true;
+  const compareDryRun = body.compare_dry_run === true;
+  const imageUrl = cachedResult.imageUrl
+    ? String(cachedResult.imageUrl)
+    : await uploadToImgbb(primaryB64);
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  const serviceKey = (
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ??
+    Deno.env.get("SB_KEY") ??
+    ""
+  ).trim();
+  const anonKey = (Deno.env.get("SUPABASE_ANON_KEY") ?? "").trim();
+  const authHeader = (req.headers.get("Authorization") ?? req.headers.get("authorization") ?? "").trim();
+
+  let supabase: SupabaseClient;
+  if (serviceKey) {
+    supabase = createClient(supabaseUrl, serviceKey);
+  } else if (authHeader.startsWith("Bearer ") && anonKey) {
+    supabase = createClient(supabaseUrl, anonKey, {
+      global: { headers: { Authorization: authHeader } },
+    });
+  } else {
+    supabase = createClient(supabaseUrl, anonKey);
+  }
+
+  const insertUserId = jwtUserId ?? bodyUserId ?? null;
+  let scanPersist:
+    | { ok: true }
+    | { ok: false; skipped: true; reason: string }
+    | { ok: false; error: { code: string; message: string } } = {
+      ok: false,
+      skipped: true,
+      reason: "missing_user_id",
+    };
+  let shareToken: string | null = null;
+
+  let partnerShopIdForRow: string | null = null;
+  try {
+    partnerShopIdForRow = await validatedPartnerShopIdForInsert(supabase, insertUserId, body, req);
+  } catch (e) {
+    if (e instanceof Response) throw e;
+    throw e;
+  }
+
+  const margin = cachedResult.margin as Record<string, unknown> | undefined;
+  const mScoreBreakdown = cachedResult.m_score_breakdown as Record<string, unknown> | undefined;
+  const flipBreakdown = cachedResult.flip_score_breakdown as Record<string, unknown> | undefined;
+  const condRaw = String(aiResult.condition_grade ?? "GOOD").toUpperCase();
+  const condGrade = [
+    "LIKE_NEW",
+    "GOOD",
+    "LIGHT_WEAR",
+    "FADED",
+    "CRACKED_LOGO",
+    "STAINS",
+    "HEAVY_WEAR",
+  ].includes(condRaw)
+    ? condRaw
+    : "GOOD";
+  const buyPriceRaw = body.buy_price;
+  const buyPriceNum = typeof buyPriceRaw === "number"
+    ? buyPriceRaw
+    : typeof buyPriceRaw === "string"
+      ? Number(buyPriceRaw)
+      : 0;
+
+  if (charityFloor) {
+    scanPersist = { ok: false, skipped: true, reason: "charity_floor" };
+  } else if (compareDryRun) {
+    scanPersist = { ok: false, skipped: true, reason: "compare_dry_run" };
+  } else if (insertUserId && supabaseUrl && (serviceKey || anonKey)) {
+    const scanRecord: Record<string, unknown> = {
+      id: scanId,
+      user_id: insertUserId,
+      brand_name: brandName,
+      brand_confidence: aiResult.brand_confidence ?? 0,
+      item_type_bucket: aiResult.item_type_bucket ?? null,
+      condition_grade: condGrade,
+      trend_score: Math.min(15, Math.max(0, Number(aiResult.trend_score ?? 5) || 5)),
+      flip_score: cachedResult.flip_score ?? null,
+      flip_score_breakdown: flipBreakdown ?? null,
+      m_score: cachedResult.m_score ?? null,
+      m_score_breakdown: mScoreBreakdown ?? null,
+      buy_price_gbp: buyPriceNum || null,
+      expected_resale_gbp: cachedResult.resale_price ?? margin?.resale_gbp ?? null,
+      resale_adj_gbp: cachedResult.resale_price ?? margin?.resale_gbp ?? null,
+      net_gbp: margin?.net_profit_gbp ?? null,
+      profit_gbp: margin?.net_profit_gbp ?? null,
+      roi: margin?.roi_percent ?? null,
+      mode: String(body.mode ?? "standard").toUpperCase(),
+      platform: "web",
+      decision: cachedResult.decision ?? null,
+      image_url: imageUrl || null,
+      fingerprint: fingerprintId,
+    };
+    if (partnerShopIdForRow) scanRecord.partner_shop_id = partnerShopIdForRow;
+
+    const { data: insertedScan, error: scanErr } = await supabase
+      .from("scans")
+      .insert(scanRecord as never)
+      .select("id")
+      .maybeSingle();
+
+    if (scanErr) {
+      scanPersist = {
+        ok: false,
+        error: { code: String(scanErr.code ?? "unknown"), message: String(scanErr.message ?? "insert failed") },
+      };
+    } else {
+      scanPersist = { ok: true };
+      const { data: tokenRow } = await supabase
+        .from("scans")
+        .select("share_token")
+        .eq("id", scanId)
+        .maybeSingle();
+      const tok = (tokenRow as { share_token?: string } | null)?.share_token;
+      if (tok && typeof tok === "string") shareToken = tok;
+    }
+  }
+
+  const pipeline_report = buildCompletePipelineReport({
+    aiResult,
+    brandName,
+    insufficientSoldData: cachedResult.insufficient_sold_data === true,
+    ebayLiveCompCount: Number(cachedResult.ebay_sold_comp_count ?? 0),
+    ebayScrapeRejected: false,
+    vintedScrapeRejected: false,
+    depopScrapeRejected: false,
+    scrapingBeeConfigured: scrapingBeeKeyDiag().present,
+    ebayFindingConfigured: ebayAppIdDiag().present && ebayCertIdDiag().present,
+    scanPersist,
+    identificationFromCache: true,
+    visionSkipped: true,
+  });
+  pipeline_report.stages.ebay_scrape = { status: "skipped", code: "fingerprint_cache" };
+
+  const soldCompPreviews = Array.isArray(cachedResult.sold_comp_previews)
+    ? (cachedResult.sold_comp_previews as Record<string, unknown>[]).map((p, i) => ({
+      ...p,
+      id: `edge-preview-${scanId.slice(0, 8)}-${i}`,
+      scan_id: scanId,
+    }))
+    : [];
+
+  const full: Record<string, unknown> = {
+    ...cachedResult,
+    ai: aiResult,
+    scanId,
+    imageUrl,
+    fingerprint: fingerprintId,
+    share_token: shareToken,
+    scanPersist,
+    sold_comp_previews: soldCompPreviews,
+    scraped_at: new Date().toISOString(),
+    pipeline_report,
+    pipeline_primary_code: pipeline_report.primary_code,
+    pipeline_issue_category: pipeline_report.issue_category,
+    fingerprint_from_cache: true,
+    identification_from_cache: true,
+  };
+
+  if (streamWanted) {
+    const streamHeaders = {
+      ...cors,
+      "Content-Type": "application/x-ndjson",
+    };
+    const enc = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        const push = (obj: unknown) => {
+          controller.enqueue(enc.encode(`${JSON.stringify(obj)}\n`));
+        };
+        push({
+          event: "analysis",
+          data: {
+            ai: aiResult,
+            imageUrl,
+            searchQuery: cachedResult.searchQuery ?? "",
+            scanId,
+            fingerprint: fingerprintId,
+            fingerprint_from_cache: true,
+            identification_from_cache: true,
+          },
+        });
+        push({ event: "complete", data: full });
+        controller.close();
+      },
+    });
+    return new Response(stream, { status: 200, headers: streamHeaders });
+  }
+
+  return new Response(JSON.stringify(full), {
+    status: 200,
+    headers: { ...cors, "Content-Type": "application/json" },
+  });
+}
+
 // ── Main handler ──────────────────────────────────────────────────────────────
 
 serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
@@ -1266,6 +1751,48 @@ serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
 
     const primaryB64 = validatedImages[0]!.cleanBase64;
 
+    const compareIdentifyOnly = body.compare_identify_only === true;
+    const compareDryRun = body.compare_dry_run === true;
+    const charityFloor = body.charity_floor === true;
+    const comparePipelineMode =
+      typeof body.compare_pipeline_mode === "string" ? body.compare_pipeline_mode.trim() : "";
+
+    if (compareIdentifyOnly || compareDryRun) {
+      if (!isServiceRoleRequest(req)) {
+        return jsonResponse(req, { error: "Compare endpoints require service role bearer token" }, 403);
+      }
+    }
+
+    if (compareIdentifyOnly) {
+      const anthropicRes = await fetchClaudeVisionBatch(validatedImages);
+      if (!anthropicRes.ok) {
+        const errText = await anthropicRes.text();
+        return jsonResponse(req, {
+          error: "AI analysis failed",
+          detail: errText.slice(0, 300),
+          status: anthropicRes.status,
+        }, 500);
+      }
+      const anthropicData = await anthropicRes.json();
+      const rawText = anthropicData?.content?.[0]?.text ?? "";
+      let aiResult: Record<string, unknown>;
+      try {
+        aiResult = parseAiJsonObject(rawText);
+      } catch {
+        return jsonResponse(req, { error: "Failed to parse AI response" }, 500);
+      }
+      const priced = applyPricingFields(aiResult);
+      return jsonResponse(req, {
+        compare_identify_only: true,
+        ai: priced.ai,
+        brandName: priced.brandName,
+        brand_guess: priced.pricing.brandGuess,
+        product_line: priced.pricing.productLine,
+        brand_needs_check: priced.pricing.brandNeedsCheck,
+        claudeSearchQuery: priced.pricing.query,
+      });
+    }
+
     const supabaseUrlEarly = Deno.env.get("SUPABASE_URL") ?? "";
     const supabaseAnonEarly = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
     const networkUserId = await getUserIdFromJwt(supabaseUrlEarly, supabaseAnonEarly, req);
@@ -1293,7 +1820,7 @@ serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
     });
 
     const rateLimitUserId = jwtUserId;
-    if (serviceKeyForRate && supabaseUrlEarly && rateLimitUserId) {
+    if (serviceKeyForRate && supabaseUrlEarly && rateLimitUserId && !compareDryRun) {
       const adminRate = createClient(supabaseUrlEarly, serviceKeyForRate, {
         auth: { autoRefreshToken: false, persistSession: false },
       });
@@ -1332,8 +1859,9 @@ serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
 
     const scanId = crypto.randomUUID();
     const streamRaw = body.stream;
-    const streamWanted =
+    let streamWanted =
       streamRaw === true || (typeof streamRaw === "string" && streamRaw.toLowerCase() === "true");
+    if (compareDryRun) streamWanted = false;
 
     let scanFingerprint: string | null = null;
     try {
@@ -1354,9 +1882,45 @@ serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
     ).trim();
     const supabaseUrlForCache = Deno.env.get("SUPABASE_URL") ?? "";
     const supabaseCache =
-      scanFingerprint && serviceKeyForCache && supabaseUrlForCache
+      serviceKeyForCache && supabaseUrlForCache
         ? createClient(supabaseUrlForCache, serviceKeyForCache)
         : null;
+
+    const bodyFingerprintRaw = body.fingerprint_id ?? body.fingerprint;
+    const bodyFingerprintId =
+      typeof bodyFingerprintRaw === "string" && bodyFingerprintRaw.trim()
+        ? bodyFingerprintRaw.trim().toUpperCase()
+        : null;
+
+    if (!compareDryRun && supabaseCache && (scanFingerprint || bodyFingerprintId)) {
+      const fingerprintCacheRow = await tryLoadItemFingerprintCache(supabaseCache, {
+        embeddingHash: scanFingerprint,
+        fingerprintId: bodyFingerprintId,
+      });
+      if (fingerprintCacheRow) {
+        console.log(
+          `[Fingerprint] Cache hit — ${fingerprintCacheRow.fingerprint_id}, returning cached result`,
+        );
+        await recordFingerprintCacheHit(
+          supabaseCache,
+          fingerprintCacheRow.fingerprint_id,
+          fingerprintCacheRow.scan_count,
+        );
+        return await deliverFingerprintCachedScan({
+          req,
+          body,
+          jwtUserId,
+          bodyUserId,
+          scanId,
+          primaryB64,
+          fingerprintId: fingerprintCacheRow.fingerprint_id,
+          cachedResult: fingerprintCacheRow.cached_result,
+          streamWanted,
+          adminStreak,
+          streakUserId,
+        });
+      }
+    }
 
     let identificationFromCache = false;
     let cachedIdentification: Record<string, unknown> | null = null;
@@ -1413,23 +1977,39 @@ serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
       }
     }
 
-    const pricing = buildPricingSearch(aiResult);
-    const brandName = pricing.brand || "Unknown";
-    console.log("Resolved brand_name:", brandName, "needs_check:", pricing.brandNeedsCheck, "query:", pricing.query);
-    aiResult = {
-      ...aiResult,
-      brand_name: brandName,
-      brand_guess: pricing.brandGuess,
-      product_line: pricing.productLine,
-      brand_needs_check: pricing.brandNeedsCheck,
-      brand_confidence: readConfidence(aiResult.brand_confidence),
-    };
+    const priced = applyPricingFields(aiResult);
+    aiResult = priced.ai;
+    const brandName = priced.brandName;
+    const fingerprintBrand = priced.pricing.brandGuess || brandName;
+    console.log(
+      "Resolved brand_name:",
+      brandName,
+      "needs_check:",
+      priced.pricing.brandNeedsCheck,
+      "query:",
+      priced.pricing.query,
+    );
 
-    if (supabaseCache && scanFingerprint) {
+    const claudeSearchQuery = priced.pricing.query;
+    const queryRefinement = await refineSearchQueryWithGoogleVision(
+      primaryB64,
+      validatedImages[0]!.mimeType,
+      priced.pricing.brand,
+      claudeSearchQuery,
+    );
+    const searchQuery = queryRefinement.searchQuery;
+    const productName = queryRefinement.productName;
+    const googleVisionConfidence = queryRefinement.googleVisionConfidence;
+    const queryRefinedByGoogleVision = queryRefinement.queryRefinedByGoogleVision;
+    const optimisedQuery = queryRefinement.queryRefinedByGoogleVision
+      ? searchQuery
+      : claudeSearchQuery;
+
+    const itemFingerprintId = itemFingerprintFromAi(aiResult, fingerprintBrand);
+
+    if (supabaseCache && scanFingerprint && !compareDryRun) {
       await upsertIdentificationCache(supabaseCache, scanFingerprint, aiResult);
     }
-
-    const searchQuery = pricing.query;
 
     const finishArgs: FinishScanArgs = {
       req,
@@ -1441,8 +2021,14 @@ serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
       searchQuery,
       scanId,
       imageUrl,
-      fingerprint: scanFingerprint,
+      fingerprint: itemFingerprintId,
+      imageFingerprint: scanFingerprint,
       identificationFromCache,
+      claudeSearchQuery,
+      queryRefinedByGoogleVision,
+      googleVisionQueryConfidence: googleVisionConfidence,
+      googleVisionProductName: productName,
+      compareDryRun,
     };
 
     const cors = corsHeadersForRequest(req);
@@ -1466,11 +2052,36 @@ serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
                 imageUrl,
                 searchQuery,
                 scanId,
-                fingerprint: scanFingerprint,
+                fingerprint: itemFingerprintId,
                 identification_from_cache: identificationFromCache,
+                google_vision_used: queryRefinedByGoogleVision,
+                google_vision_confidence: googleVisionConfidence,
+                product_name: productName,
+                optimised_query: optimisedQuery || searchQuery,
               },
             });
             const full = await finishScanAfterVision(finishArgs);
+            if (supabaseCache && !compareDryRun && !charityFloor) {
+              const avgPrice =
+                typeof full.comparables_average_price === "number"
+                  ? full.comparables_average_price
+                  : typeof full.resale_price === "number"
+                    ? full.resale_price
+                    : typeof full.ebay_average_sold_price === "number"
+                      ? full.ebay_average_sold_price
+                      : null;
+              await saveItemFingerprintResult(supabaseCache, {
+                fingerprintId: itemFingerprintId,
+                brandName: fingerprintBrand,
+                aiResult,
+                embeddingHash: scanFingerprint,
+                fullResult: full,
+                averagePrice: avgPrice,
+                productName,
+                optimisedQuery: optimisedQuery || searchQuery,
+                googleVisionConfidence,
+              });
+            }
             push({
               event: "complete",
               data: { ...full, identification_from_cache: identificationFromCache },
@@ -1522,8 +2133,39 @@ serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
     }
 
     const full = await finishScanAfterVision(finishArgs);
+    if (supabaseCache && !compareDryRun && !charityFloor) {
+      const avgPrice =
+        typeof full.comparables_average_price === "number"
+          ? full.comparables_average_price
+          : typeof full.resale_price === "number"
+            ? full.resale_price
+            : typeof full.ebay_average_sold_price === "number"
+              ? full.ebay_average_sold_price
+              : null;
+      await saveItemFingerprintResult(supabaseCache, {
+        fingerprintId: itemFingerprintId,
+        brandName: fingerprintBrand,
+        aiResult,
+        embeddingHash: scanFingerprint,
+        fullResult: full,
+        averagePrice: avgPrice,
+        productName,
+        optimisedQuery: optimisedQuery || searchQuery,
+        googleVisionConfidence,
+      });
+    }
     return new Response(
-      JSON.stringify({ ...full, identification_from_cache: identificationFromCache }),
+      JSON.stringify({
+        ...full,
+        identification_from_cache: identificationFromCache,
+        google_vision_used: queryRefinedByGoogleVision,
+        google_vision_confidence: googleVisionConfidence,
+        product_name: productName,
+        optimised_query: optimisedQuery || searchQuery,
+        ...(compareDryRun
+          ? { compare: true, compare_pipeline_mode: comparePipelineMode || "3", compare_dry_run: true }
+          : {}),
+      }),
       { status: 200, headers: { ...cors, "Content-Type": "application/json" } },
     );
   } catch (err) {

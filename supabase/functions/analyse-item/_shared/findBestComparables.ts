@@ -23,6 +23,8 @@ export interface ComparableListing {
   days_ago: number | null;
   match_percent: number;
   url: string;
+  /** Listing thumbnail when the marketplace returned one (eBay Browse, and so on). */
+  image_url?: string;
 }
 
 export interface PlatformComparablesSlice {
@@ -291,6 +293,7 @@ function scoreListing(
       days_ago: listing.days_ago,
       match_percent: Math.round(rounded * 100),
       url: listing.listing_url,
+      image_url: String(listing.image_url ?? "").trim() || undefined,
     },
   };
 }
