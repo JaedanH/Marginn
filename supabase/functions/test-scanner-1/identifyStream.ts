@@ -148,6 +148,9 @@ export function createIdentifySseParser(now: () => number = () => Date.now()) {
       raw = lines.pop() ?? "";
       for (const line of lines) handleLine(line);
     },
+    peekText(): string {
+      return text;
+    },
     finish(): IdentifyStreamResult {
       raw += "";
       if (raw.trim()) handleLine(raw);
@@ -164,18 +167,34 @@ export function createIdentifySseParser(now: () => number = () => Date.now()) {
   };
 }
 
+export function partialBrandAndType(text: string): { brand: string; itemType: string } | null {
+  const brand = text.match(/"brand_name"\s*:\s*"([^"]+)"/)?.[1]?.trim() ?? "";
+  const itemType = text.match(/"item_type"\s*:\s*"([^"]+)"/)?.[1]?.trim() ?? "";
+  if (!brand || !itemType) return null;
+  return { brand, itemType };
+}
+
 export async function readIdentifyStream(
   body: ReadableStream<Uint8Array> | null,
   timeoutMs: number,
+  onPartial?: (hint: { brand: string; itemType: string }) => void,
 ): Promise<IdentifyStreamResult> {
   if (!body) return { text: "", ttftMs: 0, toolInput: null };
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const parser = createIdentifySseParser();
   const deadline = Date.now() + timeoutMs;
+  let sent = false;
   while (Date.now() < deadline) {
     const { done, value } = await reader.read();
     if (value) parser.push(decoder.decode(value, { stream: true }));
+    if (!sent && onPartial) {
+      const hint = partialBrandAndType(parser.peekText());
+      if (hint) {
+        sent = true;
+        onPartial(hint);
+      }
+    }
     if (done) {
       parser.push(decoder.decode());
       break;

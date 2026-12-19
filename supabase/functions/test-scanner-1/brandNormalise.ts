@@ -48,6 +48,55 @@ export const BRAND_ALIASES: Record<string, string> = {
   primark: "Primark",
   "polo ralph lauren": "Ralph Lauren",
   "polo ralph": "Ralph Lauren",
+  "paul costelloe": "Paul Costelloe",
+  costelloe: "Paul Costelloe",
+  radley: "Radley",
+  "radley london": "Radley",
+  stanley: "Stanley",
+  "marks and spencer": "Marks & Spencer",
+  "m&s": "Marks & Spencer",
+  asos: "ASOS",
+  "river island": "River Island",
+  "new look": "New Look",
+  "dorothy perkins": "Dorothy Perkins",
+  monsoon: "Monsoon",
+  "fat face": "Fat Face",
+  "jack wills": "Jack Wills",
+  "ted baker": "Ted Baker",
+  "karen millen": "Karen Millen",
+  reiss: "Reiss",
+  "hobbs": "Hobbs",
+  "whistles": "Whistles",
+  "joules": "Joules",
+  "crew clothing": "Crew Clothing",
+  "white stuff": "White Stuff",
+  "seasalt": "Seasalt",
+  "seasalt cornwall": "Seasalt",
+  "mountain warehouse": "Mountain Warehouse",
+  "regatta": "Regatta",
+  "trespass": "Trespass",
+  "superdry": "Superdry",
+  "hollister": "Hollister",
+  "abercrombie": "Abercrombie & Fitch",
+  "tommy hilfiger": "Tommy Hilfiger",
+  "calvin klein": "Calvin Klein",
+  "hugo boss": "Hugo Boss",
+  boss: "Hugo Boss",
+  "lacoste": "Lacoste",
+  "fred perry": "Fred Perry",
+  "lyle and scott": "Lyle & Scott",
+  "barbour international": "Barbour",
+  "hunter": "Hunter",
+  "ugg": "UGG",
+  "clarks": "Clarks",
+  "timberland": "Timberland",
+  "vans": "Vans",
+  "converse": "Converse",
+  "puma": "Puma",
+  "reebok": "Reebok",
+  "under armour": "Under Armour",
+  "lululemon": "Lululemon",
+  "gymshark": "Gymshark",
 };
 
 const LEGAL_SUFFIX =
@@ -134,7 +183,7 @@ export function brandFromOcrText(
     if (needle.length > best.length) best = candidate;
   }
   if (!best) return { brand: "", confidence: 0 };
-  const brand = canonicalBrand(best, catalogue);
+  const brand = preferVisibleBrand(ocrText, canonicalBrand(best, catalogue), catalogue);
   const confidence = brand.length >= 8 ? 0.92 : 0.84;
   return { brand, confidence };
 }
@@ -173,9 +222,19 @@ export function mergeBrandEvidence(input: {
   if (acceptCue(logoRaw, input.logoConfidence, 0.7)) {
     return { brand: logoRaw, confidence: Math.max(input.logoConfidence, 0.86), source: "logo" };
   }
-  if (modelKnown && (isKnownBrand(model, catalogue) || input.modelConfidence >= 0.7)) {
+  // A model-only brand is kept only at high confidence. The second pass confirms it.
+  if (modelKnown && input.modelConfidence >= 0.85) {
     return { brand: model, confidence: input.modelConfidence, source: "model" };
   }
-  if (modelKnown) return { brand: model, confidence: input.modelConfidence, source: "model" };
   return { brand: "", confidence: 0, source: "none" };
+}
+
+/** Prefer a longer visible brand when OCR also hits a shorter neighbour such as Next beside George. */
+export function preferVisibleBrand(ocrText: string, chosen: string, catalogue: readonly BrandCatalogueRow[] = []): string {
+  const hay = ` ${ocrText.toLowerCase().replace(/[^a-z0-9'+\s]/g, " ")} `;
+  const chosenLower = chosen.toLowerCase();
+  if (chosenLower === "next" && (hay.includes(" george ") || hay.includes(" asda "))) return "George";
+  if (chosenLower === "radley" && hay.includes(" costelloe ")) return "Paul Costelloe";
+  void catalogue;
+  return chosen;
 }

@@ -99,6 +99,26 @@ export function normaliseItemBucket(raw: unknown): "HIGH" | "MED" | "LOW" {
   return "MED";
 }
 
+const HIGH_BUCKET_TYPES = new Set(["jacket", "coat", "casserole dish", "trainers", "boots", "bag"]);
+const LOW_BUCKET_BRANDS = new Set(["primark", "george", "asda", "pepco", "matalan"]);
+
+/** HIGH / MED / LOW from brand tier and item type, so the bucket is not always MED. */
+export function computeItemBucket(input: {
+  brand: string;
+  itemType: string;
+  brandTier?: string | null;
+  modelBucket?: unknown;
+}): "HIGH" | "MED" | "LOW" {
+  const model = normaliseItemBucket(input.modelBucket);
+  if (model !== "MED") return model;
+  const brand = input.brand.trim().toLowerCase();
+  const tier = String(input.brandTier ?? "").trim().toUpperCase();
+  const type = input.itemType.trim().toLowerCase();
+  if (!brand || brand === "unknown" || LOW_BUCKET_BRANDS.has(brand) || tier === "D") return "LOW";
+  if (tier === "A" || tier === "B" || HIGH_BUCKET_TYPES.has(type)) return "HIGH";
+  return "MED";
+}
+
 const SPECIFIC_TYPES = [
   "polo shirt",
   "blazer dress",
@@ -127,6 +147,7 @@ const TYPE_PRIORITY = [
   "bag",
   "mug",
   "plate",
+  "bottle",
   "drill",
 ];
 
@@ -144,7 +165,18 @@ export function primaryItemType(raw: string): string {
   if (hits.includes("jacket")) return "jacket";
   if (hits.includes("blazer")) return "blazer";
   if (hits.includes("casserole")) return "casserole dish";
+  if (hits.includes("bottle")) return "bottle";
   return hits[0] ?? raw.trim();
+}
+
+/** Stanley and similar flasks are bottles even if the model says drill. */
+export function correctItemType(itemType: string, brand: string, evidence: string): string {
+  const type = primaryItemType(itemType);
+  const hay = `${brand} ${evidence} ${itemType}`.toLowerCase();
+  if (/\b(stanley|flask|tumbler|bottle)\b/.test(hay) && (type === "drill" || type === "item" || !type)) {
+    return "bottle";
+  }
+  return type;
 }
 
 const OTHER_TYPE_WORDS = new Set(TYPE_PRIORITY.flatMap((type) => type.split(/[\s-]+/)));

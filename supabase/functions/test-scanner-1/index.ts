@@ -47,8 +47,9 @@ import {
   whitelistPriceBand,
   type WhitelistRow,
 } from "./pricingMath.ts";
-import { buildFastSearchQuery, itemTypeFromText, needsSecondPass, normaliseCondition, normaliseItemBucket, primaryItemType, stripPlaceholderQuery } from "./query.ts";
+import { buildFastSearchQuery, computeItemBucket, correctItemType, itemTypeFromText, needsSecondPass, normaliseCondition, normaliseItemBucket, stripPlaceholderQuery } from "./query.ts";
 import { scanQuotaBlock } from "./quota.ts";
+import { thinkingCannotBeDisabled, thinkingParamForModel } from "./thinkingPolicy.ts";
 import { bearerToken, prewarmJwks, verifyJwtLocally } from "./jwtLocal.ts";
 import { downscaleScanImage } from "./imagePrep.ts";
 
@@ -221,11 +222,68 @@ async function getUserId(req: Request): Promise<string | null> {
   return decodeJwtSub(req);
 }
 
-function thinkingForModel(model: string): { type: string } | undefined {
-  const id = model.toLowerCase();
-  // Forced tool_choice cannot be combined with between_tools thinking.
-  if (id.includes("haiku") || id.includes("sonnet")) return { type: "disabled" };
-  return undefined;
+function thinkingForModel(model: string, errorText = ""): { type: string } | undefined {
+  return thinkingParamForModel(model, errorText);
+}
+
+function thinkingCannotRetry(errorText: string): boolean {
+  return thinkingCannotBeDisabled(errorText);
+}
+
+async function callIdentifyModelOmittingThinking(
+  images: ValidatedScanImage[],
+  model: string,
+  timeoutMs: number,
+  extraText: string,
+): Promise<Record<string, unknown>> {
+  const content: Array<Record<string, unknown>> = images.map((img) => ({
+    type: "image",
+    source: { type: "base64", media_type: img.mimeType, data: img.cleanBase64 },
+  }));
+  content.push({
+    type: "text",
+    text: extraText ? `OCR text already read from the photo:\n${extraText}` : "Identify this item.",
+  });
+  const res = await fetch(ANTHROPIC_URL, {
+    method: "POST",
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      "x-api-key": anthropicKey(),
+      "anthropic-version": "2026-10-21",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 120,
+      system: IDENTIFY_PROMPT,
+      tools: [{
+        name: "identify_item",
+        description: "Return the item identification.",
+        input_schema: IDENTIFY_SCHEMA,
+      }],
+      tool_choice: { type: "tool", name: "identify_item" },
+      messages: [{ role: "user", content }],
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`identify omit-thinking ${res.status} ${detail.slice(0, 180)}`);
+  }
+  const payload = await res.json();
+  const input = toolInputFromMessage(payload);
+  if (input) return input;
+  const text = readModelText(payload);
+  if (!text) throw new Error("identify empty");
+  return parseIdentifyJson(text);
+}
+
+function withThinking(body: Record<string, unknown>, model: string, errorText = ""): Record<string, unknown> {
+  const thinking = thinkingForModel(model, errorText);
+  if (!thinking) {
+    const { thinking: _ignored, ...rest } = body;
+    return rest;
+  }
+  return { ...body, thinking };
 }
 
 function partialIdentification(): Record<string, unknown> {
@@ -329,34 +387,41 @@ function validIdentify(ai: Record<string, unknown>): boolean {
 
 async function identifyWithFallback(
   images: ValidatedScanImage[],
-): Promise<{ ai: Record<string, unknown>; fallback: boolean }> {
+): Promise<{ ai: Record<string, unknown>; fallback: boolean; winner: string; model: string }> {
   const small = await Promise.all(images.map((image) => downscaleScanImage(image, IDENTIFY_LONG_EDGE)));
   const hedgeModel = testScannerHedgeModel();
-  const primary = identifyOnce(small, IDENTIFY_TIMEOUT_MS, testScannerModel());
+  const primaryModel = testScannerModel();
+  const primary = identifyOnce(small, IDENTIFY_TIMEOUT_MS, primaryModel).then((ai) => ({ ai, winner: "primary", model: primaryModel }));
   const hedge = hedgeModel
-    ? identifyOnce(small, IDENTIFY_TIMEOUT_MS, hedgeModel)
-    : new Promise<Record<string, unknown>>((resolve, reject) => {
+    ? identifyOnce(small, IDENTIFY_TIMEOUT_MS, hedgeModel).then((ai) => ({ ai, winner: "hedge", model: hedgeModel }))
+    : new Promise<{ ai: Record<string, unknown>; winner: string; model: string }>((resolve, reject) => {
       setTimeout(() => {
-        identifyOnce(small, IDENTIFY_RETRY_TIMEOUT_MS, testScannerModel()).then(resolve, reject);
+        identifyOnce(small, IDENTIFY_RETRY_TIMEOUT_MS, primaryModel)
+          .then((ai) => resolve({ ai, winner: "hedge", model: primaryModel }))
+          .catch(reject);
       }, HEDGE_DELAY_MS);
     });
 
   try {
-    const ai = await firstValidIdentify([primary, hedge]);
-    return { ai, fallback: false };
+    const won = await firstValidIdentify([primary, hedge]);
+    console.log(JSON.stringify({ scanner: SCANNER_ID, event: "identify_winner", winner: won.winner, model: won.model }));
+    return { ai: won.ai, fallback: false, winner: won.winner, model: won.model };
   } catch (err) {
     console.warn("identify hedge:", err instanceof Error ? err.message : "unknown");
-    return { ai: partialIdentification(), fallback: true };
+    return { ai: partialIdentification(), fallback: true, winner: "none", model: primaryModel };
   }
 }
 
-async function firstValidIdentify(attempts: Array<Promise<Record<string, unknown>>>): Promise<Record<string, unknown>> {
+async function firstValidIdentify(
+  attempts: Array<Promise<{ ai: Record<string, unknown>; winner: string; model: string }>>,
+): Promise<{ ai: Record<string, unknown>; winner: string; model: string }> {
   return await new Promise((resolve, reject) => {
     let pending = attempts.length;
     let lastError: unknown = new Error("identify failed");
     for (const attempt of attempts) {
-      attempt.then((ai) => {
-        if (validIdentify(ai)) resolve(ai);
+      attempt.then((result) => {
+        const ai = result.ai;
+        if (validIdentify(ai)) resolve(result);
         else {
           pending -= 1;
           if (pending === 0) reject(lastError);
@@ -443,12 +508,11 @@ async function callIdentifyModel(
       "anthropic-version": "2026-10-21",
       "content-type": "application/json",
     },
-    body: JSON.stringify({
+    body: JSON.stringify(withThinking({
       model,
-      max_tokens: 180,
+      max_tokens: 120,
       stream: true,
       system: [{ type: "text", text: IDENTIFY_PROMPT, cache_control: { type: "ephemeral" } }],
-      thinking: thinkingForModel(model) ?? { type: "disabled" },
       tools: [{
         name: "identify_item",
         description: "Return the item identification.",
@@ -456,12 +520,15 @@ async function callIdentifyModel(
       }],
       tool_choice: { type: "tool", name: "identify_item" },
       messages: [{ role: "user", content }],
-    }),
+    }, model)),
   });
   if (!res.ok) {
     const detail = await res.text();
     if (res.status === 400) {
       console.warn(`identify ${model} 400:`, detail.slice(0, 180));
+      if (thinkingCannotRetry(detail)) {
+        return callIdentifyModelOmittingThinking(images, model, timeoutMs, extraText);
+      }
       try {
         return await callIdentifyModelFinal(images, model, timeoutMs, extraText);
       } catch (finalErr) {
@@ -471,7 +538,10 @@ async function callIdentifyModel(
     }
     throw new Error(`identify ${model} ${res.status} ${detail.slice(0, 180)}`);
   }
-  const streamed = await readIdentifyStream(res.body, timeoutMs);
+  const streamed = await readIdentifyStream(res.body, timeoutMs, (hint) => {
+    earlyPriceHint = hint;
+    if (earlyPriceStart) earlyPriceStart(hint);
+  });
   identifyTtftMs = streamed.ttftMs;
   if (streamed.toolInput) return streamed.toolInput;
   if (streamed.text) {
@@ -507,11 +577,10 @@ async function callIdentifyModelFinal(
       "anthropic-version": "2026-10-21",
       "content-type": "application/json",
     },
-    body: JSON.stringify({
+    body: JSON.stringify(withThinking({
       model,
-      max_tokens: 180,
+      max_tokens: 120,
       system: IDENTIFY_PROMPT,
-      thinking: { type: "disabled" },
       tools: [{
         name: "identify_item",
         description: "Return the item identification.",
@@ -519,7 +588,7 @@ async function callIdentifyModelFinal(
       }],
       tool_choice: { type: "tool", name: "identify_item" },
       messages: [{ role: "user", content }],
-    }),
+    }, model)),
   });
   if (!res.ok) {
     const detail = await res.text();
@@ -555,14 +624,13 @@ async function callIdentifyModelJson(
       "anthropic-version": "2026-10-21",
       "content-type": "application/json",
     },
-    body: JSON.stringify({
+    body: JSON.stringify(withThinking({
       model,
-      max_tokens: 180,
+      max_tokens: 120,
       system: IDENTIFY_PROMPT,
-      thinking: { type: "disabled" },
       output_config: { format: { type: "json_schema", schema: IDENTIFY_SCHEMA } },
       messages: [{ role: "user", content }],
-    }),
+    }, model)),
   });
   if (!res.ok) {
     const detail = await res.text();
@@ -579,6 +647,7 @@ async function callIdentifyModelJson(
 let identifyTtftMs = 0;
 
 let earlyPriceHint: { brand: string; itemType: string } | null = null;
+let earlyPriceStart: ((hint: { brand: string; itemType: string }) => void) | null = null;
 
 async function ebayAppToken(): Promise<string | null> {
   if (ebayToken && Date.now() < ebayToken.expiresAtMs - 60_000) return ebayToken.value;
@@ -824,6 +893,30 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       }));
     }).catch(() => undefined);
     const identifyStarted = Date.now();
+    earlyPriceStart = (hint) => {
+      if (speculative || !hint.brand || hint.brand.toLowerCase() === "unknown") return;
+      const query = buildFastSearchQuery({
+        brand: hint.brand,
+        brandTrusted: true,
+        productLine: "",
+        itemType: hint.itemType,
+        colour: "",
+        material: "",
+      });
+      speculative = {
+        brand: hint.brand,
+        query,
+        lookup: lookupPrices(query, hint.brand, hint.itemType) as Promise<PriceLookup>,
+      };
+      console.log(JSON.stringify({
+        scanner: SCANNER_ID,
+        event: "price_fetch_start",
+        source: "partial_identify",
+        brand: hint.brand,
+        item_type: hint.itemType,
+        at_ms: Date.now() - started,
+      }));
+    };
     const identifyPromise = identifyWithFallback(prepared);
 
     const [gate, finger, ocr, catalogue, identified] = await Promise.all([
@@ -925,7 +1018,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       condition_grade: normaliseCondition(modelRaw.condition_grade),
       item_type_bucket: normaliseItemBucket(modelRaw.item_type_bucket),
       colour: String(modelRaw.colour ?? ""),
-      item_type: primaryItemType(String(modelRaw.item_type ?? "")),
+      item_type: correctItemType(String(modelRaw.item_type ?? ""), merged.brand, `${ocr.text} ${String(modelRaw.product_line ?? "")}`),
       product_line: String(modelRaw.product_line ?? ""),
       material: String(modelRaw.material ?? ""),
     };
@@ -942,8 +1035,10 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     });
 
     let secondPass = false;
+    const brandNeedsConfirm = merged.source === "model";
+    let brandConfirmed = merged.source === "ocr" || merged.source === "logo";
     const runSecondPass = async () => {
-      if (!needsSecondPass({
+      if (!brandNeedsConfirm && !needsSecondPass({
         brand: merged.brand,
         brandConfidence: merged.confidence,
         searchQuery,
@@ -953,8 +1048,8 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         const retry = await callIdentifyModel(
           prepared,
           testScannerSecondPassModel(),
-          SECOND_PASS_TIMEOUT_MS,
-          `${ocr.text}\n${String(modelRaw.visible_text ?? "")}`.trim(),
+          Math.max(SECOND_PASS_TIMEOUT_MS, 1800),
+          ocr.text.trim(),
         );
         secondPass = true;
         const retryOcr = brandFromOcrText(`${ocr.text}\n${String(retry.visible_text ?? "")}`, catalogue);
@@ -974,8 +1069,15 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           brand_confidence: merged.confidence,
           condition_grade: normaliseCondition(retry.condition_grade ?? ai.condition_grade),
           item_type_bucket: normaliseItemBucket(retry.item_type_bucket ?? ai.item_type_bucket),
-          item_type: primaryItemType(String(retry.item_type ?? ai.item_type ?? "")),
+          item_type: correctItemType(String(retry.item_type ?? ai.item_type ?? ""), merged.brand, ocr.text),
         };
+        const retryBrand = String(retry.brand_name ?? "").trim().toLowerCase();
+        const firstBrand = String(modelRaw.brand_name ?? "").trim().toLowerCase();
+        if (brandNeedsConfirm && retryBrand && retryBrand === firstBrand) brandConfirmed = true;
+        else if (brandNeedsConfirm) {
+          merged = { brand: "", confidence: 0, source: "none" };
+          ai.brand_name = "Unknown";
+        }
         brandTrusted = Boolean(merged.brand) && !["unknown", "unbranded", "none"].includes(merged.brand.toLowerCase());
         searchQuery = buildFastSearchQuery({
           brand: merged.brand,
@@ -1036,7 +1138,26 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     };
 
     const finish = async () => {
-      void runSecondPass();
+      if (brandNeedsConfirm) {
+        await runSecondPass();
+        if (!brandConfirmed) {
+          merged = { brand: "", confidence: 0, source: "none" };
+        }
+      } else {
+        void runSecondPass();
+      }
+      if (!merged.brand) {
+        ai.brand_name = "Unknown";
+        brandTrusted = false;
+        searchQuery = stripPlaceholderQuery(buildFastSearchQuery({
+          brand: "",
+          brandTrusted: false,
+          productLine: String(ai.product_line ?? ""),
+          itemType: String(ai.item_type ?? ""),
+          colour: String(ai.colour ?? ""),
+          material: "",
+        }));
+      }
       const priceStarted = Date.now();
       let brandName = String(ai.brand_name ?? "Unknown");
       const itemType = String(ai.item_type ?? "");
@@ -1054,12 +1175,18 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         : await lookupPrices(searchQuery, brandName, itemType);
 
       const brandData = (brandRow as { data: Record<string, unknown> | null }).data ?? null;
+      ai.item_type_bucket = computeItemBucket({
+        brand: brandName,
+        itemType,
+        brandTier: String(brandData?.brand_tier ?? ""),
+        modelBucket: ai.item_type_bucket,
+      });
       const baseline = Number(brandData?.baseline_resale_gbp ?? 40) || 40;
       const band = whitelistPriceBand(((whitelist as { data: WhitelistRow[] | null }).data ?? []), itemType);
       const condition = normaliseCondition(ai.condition_grade);
       const relevantPrices = relevantBrowsePrices(browse.listings, brandName, itemType, condition);
       const pricedResale = resolveFastResale({
-        browsePrices: relevantPrices.length > 0 ? relevantPrices : relevantBrowsePrices(browse.listings, brandName, itemType, "HEAVY_WEAR"),
+        browsePrices: relevantPrices.length > 0 ? relevantPrices : browse.prices,
         browseTotal: browse.total,
         whitelistMedian: band.median,
         whitelistCount: band.count,
@@ -1157,6 +1284,8 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         identification_from_cache: false,
         scanner: SCANNER_ID,
         second_pass: secondPass,
+        identify_winner: identified.winner,
+        identify_model: identified.model,
         brand_source: merged.source,
         price_source: pricedResale.source,
         timings_ms: {
@@ -1165,6 +1294,8 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           gate: gate.ms,
           fingerprint: finger.ms,
           identify: identifyMs,
+          identify_winner: identified.winner,
+          identify_model: identified.model,
           price: Date.now() - priceStarted,
           time_to_identification: identifyMsMeasured + authMs,
           time_to_first_token: identifyTtftMs,

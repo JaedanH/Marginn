@@ -6,42 +6,28 @@ export const IDENTIFY_SCHEMA = {
   required: [
     "brand_name",
     "brand_confidence",
-    "item_type",
     "product_line",
+    "item_type",
     "colour",
-    "condition_grade",
     "item_type_bucket",
-    "visible_text",
   ],
   properties: {
     brand_name: { type: "string" },
     brand_confidence: { type: "number" },
-    item_type: { type: "string" },
     product_line: { type: "string" },
+    item_type: { type: "string" },
     colour: { type: "string" },
-    material: { type: "string" },
-    gender: { type: "string" },
-    size_label: { type: "string" },
-    condition_grade: { type: "string" },
-    style: { type: "string" },
-    category: { type: "string" },
-    era: { type: "string" },
-    sub_brand: { type: "string" },
-    search_query: { type: "string" },
-    visible_text: { type: "string" },
     item_type_bucket: { type: "string", enum: ["HIGH", "MED", "LOW"] },
-    trend_score: { type: "number" },
   },
 } as const;
 
-/** Short identify prompt. Specific types such as polo shirt and blazer dress stay intact. */
-export const IDENTIFY_PROMPT = `UK resale photo ID. Read logos, labels, stamps, base marks.
-brand_name is only the brand. Unknown if unread.
-item_type is one specific name: polo shirt, blazer dress, dress, top, t-shirt, shirt, jumper, hoodie, jacket, coat, jeans, trousers, skirt, trainers, boots, bag, casserole dish, drill, mug, plate.
+/** Minimum identify prompt. Brand only when the label or logo shows it. */
+export const IDENTIFY_PROMPT = `UK resale photo ID. Read the label and logo.
+brand_name is only a brand you can see. Otherwise Unknown and brand_confidence below 0.4.
+item_type is one specific name: polo shirt, blazer dress, dress, top, t-shirt, shirt, jumper, hoodie, jacket, coat, jeans, trousers, skirt, trainers, boots, bag, casserole dish, bottle, mug, plate.
+A Stanley flask is a bottle, not a drill.
 product_line is the model or line if visible, else empty.
-condition_grade: LIKE_NEW, GOOD, LIGHT_WEAR, FADED, CRACKED_LOGO, STAINS, HEAVY_WEAR.
-item_type_bucket: HIGH, MED, or LOW.
-visible_text is the words you can read.`;
+item_type_bucket must be HIGH, MED, or LOW. HIGH for premium outerwear and heritage brands, LOW for value high-street, otherwise MED.`;
 
 /** Earlier longer prompt, kept so an offline bench can compare identify latency. */
 export const IDENTIFY_PROMPT_V2 = `Identify the item in the photo for a UK resale price search.
