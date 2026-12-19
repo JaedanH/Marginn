@@ -99,7 +99,7 @@ The charity floor does not show max buy or net profit. It only treats a marketpl
 
 Sign-up, sign-in, and password reset use Supabase Auth. A profile row is created by `handle_new_user` (plan `free`, 5 scans, referral code).
 
-`src/lib/authAllowlist.ts` refuses every email except `jaedanhug@gmail.com` unless `VITE_AUTH_ALLOWLIST_EMAILS` is set or `VITE_AUTH_ALLOWLIST_OFF=true`. The check is in the browser bundle. It is not a server lock.
+`src/lib/authAllowlist.ts` refuses every email except `jaedanhug@gmail.com` and `mxn6gb9j@mail.grokbot.com` unless `VITE_AUTH_ALLOWLIST_EMAILS` is set or `VITE_AUTH_ALLOWLIST_OFF=true`. The check is in the browser bundle. It is not a server lock.
 
 `VITE_PUBLIC_COMING_SOON=true` sends anonymous visitors to `/waitlist`.
 
