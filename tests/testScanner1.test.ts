@@ -6,6 +6,7 @@ import { brandFromOcrText, canonicalBrand, mergeBrandEvidence } from "../supabas
 import { averageHashFromGray8x8, hammingDistanceHex, normalisePhash } from "../supabase/functions/test-scanner-1/phash.ts";
 import { relevantBrowsePrices, resolveFastResale, whitelistPriceBand } from "../supabase/functions/test-scanner-1/pricingMath.ts";
 import { IDENTIFY_PROMPT } from "../supabase/functions/test-scanner-1/identifySchema.ts";
+import { createIdentifySseParser, parseIdentifyPayload, readIdentifyStream } from "../supabase/functions/test-scanner-1/identifyStream.ts";
 import { buildFastSearchQuery, isWeakSearchQuery, itemTypeFromText, needsSecondPass, normaliseItemBucket, primaryItemType, stripPlaceholderQuery } from "../supabase/functions/test-scanner-1/query.ts";
 import { quotaPlanKind, scanQuotaBlock } from "../supabase/functions/test-scanner-1/quota.ts";
 import { averageHashFromRgba } from "../src/lib/perceptualHash.ts";
@@ -416,6 +417,87 @@ describe("fast scanner price bands", () => {
   });
 });
 
+const TOOL_JSON =
+  '{"brand_name":"Nike","brand_confidence":0.91,"item_type":"trainers","product_line":"Air Max","colour":"white","condition_grade":"GOOD","item_type_bucket":"MED","visible_text":"NIKE AIR"}';
+
+function sse(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+function toolStream(options: { trailingNewline: boolean }): string {
+  const body = [
+    sse("message_start", { type: "message_start", message: { id: "msg_1", content: [] } }),
+    sse("content_block_start", {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "tool_use", id: "toolu_1", name: "identify_item", input: {} },
+    }),
+    sse("ping", { type: "ping" }),
+    sse("content_block_delta", {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: TOOL_JSON.slice(0, 40) },
+    }),
+    sse("content_block_delta", {
+      type: "content_block_delta",
+      index: 1,
+      delta: { type: "text_delta", text: "ignore this text" },
+    }),
+    sse("content_block_delta", {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: TOOL_JSON.slice(40) },
+    }),
+    sse("content_block_stop", { type: "content_block_stop", index: 0 }),
+    sse("message_delta", { type: "message_delta", delta: { stop_reason: "tool_use" } }),
+    `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}`,
+  ].join("");
+  return options.trailingNewline ? `${body}\n` : body;
+}
+
+describe("Test Scanner 1 tool stream", () => {
+  test("reads forced tool_use JSON when the last SSE line has no trailing newline", () => {
+    const parser = createIdentifySseParser();
+    parser.push(toolStream({ trailingNewline: false }));
+    const result = parser.finish();
+    equal(result.toolInput?.brand_name, "Nike");
+    equal(result.toolInput?.item_type, "trainers");
+    equal(result.text, TOOL_JSON);
+    ok(!result.text.includes("ignore this text"));
+  });
+
+  test("joins SSE events that are split mid-line across chunks", () => {
+    const wire = toolStream({ trailingNewline: true });
+    const parser = createIdentifySseParser();
+    parser.push(wire.slice(0, 17));
+    parser.push(wire.slice(17, 80));
+    parser.push(wire.slice(80, 141));
+    parser.push(wire.slice(141));
+    const result = parser.finish();
+    equal(result.toolInput?.product_line, "Air Max");
+    equal(result.toolInput?.visible_text, "NIKE AIR");
+  });
+
+  test("repairs tool JSON that lost its closing brace", () => {
+    const parsed = parseIdentifyPayload(TOOL_JSON.slice(0, -1));
+    equal(parsed.brand_name, "Nike");
+    equal(parsed.item_type_bucket, "MED");
+  });
+
+  test("readIdentifyStream flushes a final chunk with no newline", async () => {
+    const bytes = new TextEncoder().encode(toolStream({ trailingNewline: false }));
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 25));
+        controller.enqueue(bytes.slice(25));
+        controller.close();
+      },
+    });
+    const result = await readIdentifyStream(stream, 1000);
+    equal(result.toolInput?.brand_name, "Nike");
+  });
+});
+
 describe("Test Scanner 1 deploy bundle", () => {
   test("entrypoint resolves every relative import inside the function folder", () => {
     const root = path.join("supabase", "functions", "test-scanner-1");
@@ -428,6 +510,7 @@ describe("Test Scanner 1 deploy bundle", () => {
     ok(entry.includes("scanQuotaBlock"));
     ok(entry.includes("TEST_SCANNER_HEDGE_MODEL"));
     ok(entry.includes("identify_item"));
+    ok(existsSync(path.join(root, "identifyStream.ts")));
     ok(entry.includes('scanner: SCANNER_ID') || entry.includes('"test-scanner-1"'));
     ok(!entry.includes("../_shared/"));
     const imports = [...entry.matchAll(/from "(\.\/[^"]+)"/g)].map((match) => match[1]!);

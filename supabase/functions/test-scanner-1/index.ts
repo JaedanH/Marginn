@@ -36,6 +36,7 @@ import {
   parseIdentifyJson,
   readModelText,
 } from "./identifySchema.ts";
+import { readIdentifyStream, toolInputFromMessage } from "./identifyStream.ts";
 import { normalisePhash } from "./phash.ts";
 import {
   buildMargin,
@@ -222,8 +223,8 @@ async function getUserId(req: Request): Promise<string | null> {
 
 function thinkingForModel(model: string): { type: string } | undefined {
   const id = model.toLowerCase();
-  if (id.includes("sonnet-5-5")) return { type: "between_tools" };
-  if (id.includes("haiku-5-5") || id.includes("sonnet-5") || id.includes("haiku-4")) return { type: "disabled" };
+  // Forced tool_choice cannot be combined with between_tools thinking.
+  if (id.includes("haiku") || id.includes("sonnet")) return { type: "disabled" };
   return undefined;
 }
 
@@ -460,14 +461,76 @@ async function callIdentifyModel(
   if (!res.ok) {
     const detail = await res.text();
     if (res.status === 400) {
-      return callIdentifyModelJson(images, model, timeoutMs, extraText);
+      console.warn(`identify ${model} 400:`, detail.slice(0, 180));
+      try {
+        return await callIdentifyModelFinal(images, model, timeoutMs, extraText);
+      } catch (finalErr) {
+        console.warn("identify final fallback:", finalErr instanceof Error ? finalErr.message : "unknown");
+        return callIdentifyModelJson(images, model, timeoutMs, extraText);
+      }
     }
     throw new Error(`identify ${model} ${res.status} ${detail.slice(0, 180)}`);
   }
-  const streamed = await readIdentifyStream(res, timeoutMs);
+  const streamed = await readIdentifyStream(res.body, timeoutMs);
   identifyTtftMs = streamed.ttftMs;
-  if (!streamed.text) throw new Error("identify empty");
-  return parseIdentifyJson(streamed.text);
+  if (streamed.toolInput) return streamed.toolInput;
+  if (streamed.text) {
+    try {
+      return parseIdentifyJson(streamed.text);
+    } catch (err) {
+      console.warn("identify stream parse:", err instanceof Error ? err.message : "unknown");
+    }
+  }
+  return callIdentifyModelFinal(images, model, timeoutMs, extraText);
+}
+
+/** Non-stream fallback: the completed message carries the tool_use input object. */
+async function callIdentifyModelFinal(
+  images: ValidatedScanImage[],
+  model: string,
+  timeoutMs: number,
+  extraText: string,
+): Promise<Record<string, unknown>> {
+  const content: Array<Record<string, unknown>> = images.map((img) => ({
+    type: "image",
+    source: { type: "base64", media_type: img.mimeType, data: img.cleanBase64 },
+  }));
+  content.push({
+    type: "text",
+    text: extraText ? `OCR text already read from the photo:\n${extraText}` : "Identify this item.",
+  });
+  const res = await fetch(ANTHROPIC_URL, {
+    method: "POST",
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      "x-api-key": anthropicKey(),
+      "anthropic-version": "2026-10-21",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 180,
+      system: IDENTIFY_PROMPT,
+      thinking: { type: "disabled" },
+      tools: [{
+        name: "identify_item",
+        description: "Return the item identification.",
+        input_schema: IDENTIFY_SCHEMA,
+      }],
+      tool_choice: { type: "tool", name: "identify_item" },
+      messages: [{ role: "user", content }],
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`identify final ${res.status} ${detail.slice(0, 180)}`);
+  }
+  const payload = await res.json();
+  const input = toolInputFromMessage(payload);
+  if (input) return input;
+  const text = readModelText(payload);
+  if (!text) throw new Error("identify empty");
+  return parseIdentifyJson(text);
 }
 
 async function callIdentifyModelJson(
@@ -501,64 +564,19 @@ async function callIdentifyModelJson(
       messages: [{ role: "user", content }],
     }),
   });
-  if (!res.ok) throw new Error(`identify json ${res.status}`);
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`identify json ${res.status} ${detail.slice(0, 180)}`);
+  }
   const payload = await res.json();
+  const input = toolInputFromMessage(payload);
+  if (input) return input;
   const text = readModelText(payload);
   if (!text) throw new Error("identify empty");
   return parseIdentifyJson(text);
 }
 
 let identifyTtftMs = 0;
-
-function partialJsonField(buffer: string, key: string): string {
-  const match = buffer.match(new RegExp(`"${key}"\\s*:\\s*"([^"]*)"`));
-  return match?.[1]?.trim() ?? "";
-}
-
-async function readIdentifyStream(
-  res: Response,
-  timeoutMs: number,
-): Promise<{ text: string; ttftMs: number }> {
-  if (!res.body) return { text: "", ttftMs: 0 };
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  const started = Date.now();
-  let ttftMs = 0;
-  let raw = "";
-  let text = "";
-  const deadline = started + timeoutMs;
-  while (Date.now() < deadline) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    raw += decoder.decode(value, { stream: true });
-    const lines = raw.split("\n");
-    raw = lines.pop() ?? "";
-    for (const line of lines) {
-      if (!line.startsWith("data:")) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-      try {
-        const event = JSON.parse(data) as {
-          type?: string;
-          delta?: { type?: string; text?: string; partial_json?: string };
-        };
-        const piece = event.delta?.partial_json ?? event.delta?.text ?? "";
-        if (piece) {
-          if (!ttftMs) ttftMs = Date.now() - started;
-          text += piece;
-          const brand = partialJsonField(text, "brand_name");
-          const itemType = partialJsonField(text, "item_type");
-          if (brand && itemType && brand.toLowerCase() !== "unknown") {
-            earlyPriceHint = { brand, itemType };
-          }
-        }
-      } catch {
-        /* partial SSE line */
-      }
-    }
-  }
-  return { text, ttftMs };
-}
 
 let earlyPriceHint: { brand: string; itemType: string } | null = null;
 

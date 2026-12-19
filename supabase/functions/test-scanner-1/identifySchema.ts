@@ -52,15 +52,7 @@ item_type is a common UK resale category name: dress, top, t-shirt, shirt, blous
 item_type_bucket must be one of: HIGH, MED, LOW.
 visible_text is every word you can read on the item.`;
 
-export function parseIdentifyJson(raw: string): Record<string, unknown> {
-  let cleaned = raw.replace(/```json\s*/gi, "").replace(/```\s*/g, "").trim();
-  const first = cleaned.indexOf("{");
-  const last = cleaned.lastIndexOf("}");
-  if (first !== -1 && last > first) cleaned = cleaned.slice(first, last + 1);
-  const parsed = JSON.parse(cleaned) as Record<string, unknown>;
-  if (!parsed || typeof parsed !== "object") throw new Error("identify json");
-  return parsed;
-}
+export { parseIdentifyPayload as parseIdentifyJson } from "./identifyStream.ts";
 
 export function readModelText(payload: unknown): string {
   const content = (payload as { content?: Array<{ type?: string; text?: string }> })?.content;
