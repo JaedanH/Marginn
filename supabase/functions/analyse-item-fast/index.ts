@@ -1,0 +1,892 @@
+/**
+ * Fast alternative scanner. Does not replace analyse-item.
+ *
+ * Secrets: ANTHROPIC_API_KEY, EBAY_CLIENT_ID + EBAY_CLIENT_SECRET
+ * (EBAY_APP_ID / EBAY_CERT_ID accepted), SUPABASE_URL, SUPABASE_ANON_KEY,
+ * SUPABASE_SERVICE_ROLE_KEY. Optional GOOGLE_VISION_API_KEY for OCR and logos.
+ *
+ * No marketplace HTML scraping. Prices come from the official eBay Browse API
+ * (EBAY_GB) and Marginn item_whitelist aggregates.
+ */
+import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { browserPreflightResponse, corsHeadersForRequest, jsonResponse } from "../_shared/cors.ts";
+import { pickBody } from "../_shared/sanitizeBody.ts";
+import { validateScanImageInput, type ValidatedScanImage } from "../_shared/imageValidation.ts";
+import { enforceUserRateLimit, RATE_LIMIT_SLUG_ANALYSE_ITEM } from "../_shared/rateLimit.ts";
+import { withRequestLog, type RequestLogHandle } from "../_shared/requestLog.ts";
+import { recordScanFailureStreak } from "../_shared/scanFailureStreak.ts";
+import { fingerprintFromMultipleScanBase64 } from "../_shared/identificationCache.ts";
+import { buildPricingSearch, readConfidence } from "../_shared/brandSearchQuery.ts";
+import { calculateFlipScore } from "../_shared/flipScore.ts";
+import { calculateMScore, mScoreTierFromBrandRow } from "../_shared/calculateMScore.ts";
+import {
+  brandFromOcrText,
+  canonicalBrand,
+  mergeBrandEvidence,
+  type BrandCatalogueRow,
+} from "./brandNormalise.ts";
+import { fastFingerprintId } from "./fingerprint.ts";
+import {
+  IDENTIFY_PROMPT,
+  IDENTIFY_SCHEMA,
+  parseIdentifyJson,
+  readModelText,
+} from "./identifySchema.ts";
+import { normalisePhash } from "./phash.ts";
+import {
+  buildMargin,
+  listingDecision,
+  MIN_EBAY_COMPS_FOR_DISPLAY,
+  resolveFastResale,
+  whitelistPriceBand,
+  type WhitelistRow,
+} from "./pricingMath.ts";
+import { buildFastSearchQuery, needsSecondPass, normaliseCondition } from "./query.ts";
+import { scanQuotaBlock } from "./quota.ts";
+
+const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
+const FAST_MODEL = "claude-haiku-5-5";
+const SECOND_MODEL = "claude-sonnet-5-5";
+const IDENTIFY_TIMEOUT_MS = 2200;
+const SECOND_PASS_TIMEOUT_MS = 1600;
+const VISION_OCR_TIMEOUT_MS = 900;
+const EBAY_TIMEOUT_MS = 1400;
+const BODY_KEYS = [
+  "imageBase64",
+  "image_base64",
+  "mimeType",
+  "image_type",
+  "user_id",
+  "stream",
+  "mode",
+  "buy_price",
+  "partner_shop_id",
+  "partnerShopId",
+  "images",
+  "bypass_cache",
+  "dry_run",
+  "perceptual_hash",
+  "charity_floor",
+] as const;
+
+declare const EdgeRuntime: { waitUntil?: (promise: Promise<unknown>) => void } | undefined;
+
+type Listing = {
+  title: string;
+  price: number;
+  image_url: string;
+  listing_url: string;
+  days_ago: number | null;
+  relevance_score: number;
+};
+
+let ebayToken: { value: string; expiresAtMs: number } | null = null;
+let brandCache: { rows: BrandCatalogueRow[]; loadedAt: number } | null = null;
+
+function env(name: string): string {
+  return (Deno.env.get(name) ?? "").trim().replace(/^["']|["']$/g, "");
+}
+
+function anthropicKey(): string {
+  const key = env("ANTHROPIC_API_KEY");
+  if (!key) throw new Error("ANTHROPIC_API_KEY missing");
+  return key;
+}
+
+function ebayClient(): { id: string; secret: string } {
+  return {
+    id: env("EBAY_CLIENT_ID") || env("EBAY_APP_ID"),
+    secret: env("EBAY_CLIENT_SECRET") || env("EBAY_CERT_ID"),
+  };
+}
+
+function schedule(task: Promise<unknown>) {
+  const wrapped = task.catch((err) => {
+    console.warn("analyse-item-fast background:", err instanceof Error ? err.message : "unknown");
+  });
+  try {
+    if (typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil) {
+      EdgeRuntime.waitUntil(wrapped);
+      return;
+    }
+  } catch {
+    /* local runtime */
+  }
+  void wrapped;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function decodeJwtSub(req: Request): string | null {
+  const auth = req.headers.get("Authorization") ?? req.headers.get("authorization") ?? "";
+  if (!auth.startsWith("Bearer ")) return null;
+  const token = auth.slice(7).trim();
+  const parts = token.split(".");
+  if (parts.length < 2) return null;
+  try {
+    const payloadB64 = parts[1]!.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = payloadB64.length % 4;
+    const padded = pad ? payloadB64 + "=".repeat(4 - pad) : payloadB64;
+    const payload = JSON.parse(atob(padded)) as { sub?: unknown; exp?: unknown };
+    if (typeof payload.exp === "number" && payload.exp * 1000 < Date.now()) return null;
+    return typeof payload.sub === "string" && payload.sub ? payload.sub : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getUserId(req: Request): Promise<string | null> {
+  const url = env("SUPABASE_URL");
+  const anon = env("SUPABASE_ANON_KEY");
+  const auth = req.headers.get("Authorization") ?? "";
+  if (!url || !anon || !auth.startsWith("Bearer ")) return decodeJwtSub(req);
+  try {
+    const client = createClient(url, anon, { global: { headers: { Authorization: auth } } });
+    const { data } = await client.auth.getUser();
+    if (data.user?.id) return data.user.id;
+  } catch {
+    /* fall through */
+  }
+  return decodeJwtSub(req);
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timeout`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function loadBrands(admin: SupabaseClient | null): Promise<BrandCatalogueRow[]> {
+  if (brandCache && Date.now() - brandCache.loadedAt < 10 * 60_000) return brandCache.rows;
+  if (!admin) return brandCache?.rows ?? [];
+  const { data, error } = await admin.from("brands").select("brand_name").limit(2000);
+  if (error) {
+    console.warn("brands catalogue:", error.message);
+    return brandCache?.rows ?? [];
+  }
+  const rows = (data ?? [])
+    .map((row) => ({ brand_name: String((row as { brand_name?: string }).brand_name ?? "") }))
+    .filter((row) => row.brand_name);
+  brandCache = { rows, loadedAt: Date.now() };
+  return rows;
+}
+
+async function googleOcrCues(image: ValidatedScanImage): Promise<{
+  text: string;
+  logoBrand: string;
+  logoConfidence: number;
+}> {
+  const key = env("GOOGLE_VISION_API_KEY");
+  if (!key) return { text: "", logoBrand: "", logoConfidence: 0 };
+  const res = await fetch(`https://vision.googleapis.com/v1/images:annotate?key=${key}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(VISION_OCR_TIMEOUT_MS),
+    body: JSON.stringify({
+      requests: [{
+        image: { content: image.cleanBase64 },
+        features: [
+          { type: "TEXT_DETECTION", maxResults: 1 },
+          { type: "LOGO_DETECTION", maxResults: 5 },
+        ],
+      }],
+    }),
+  });
+  if (!res.ok) return { text: "", logoBrand: "", logoConfidence: 0 };
+  const json = await res.json() as {
+    responses?: Array<{
+      fullTextAnnotation?: { text?: string };
+      textAnnotations?: Array<{ description?: string }>;
+      logoAnnotations?: Array<{ description?: string; score?: number }>;
+    }>;
+  };
+  const first = json.responses?.[0];
+  const text = first?.fullTextAnnotation?.text ?? first?.textAnnotations?.[0]?.description ?? "";
+  const logo = first?.logoAnnotations?.[0];
+  return {
+    text,
+    logoBrand: String(logo?.description ?? ""),
+    logoConfidence: typeof logo?.score === "number" ? logo.score : 0,
+  };
+}
+
+async function callIdentifyModel(
+  images: ValidatedScanImage[],
+  model: string,
+  timeoutMs: number,
+  extraText: string,
+): Promise<Record<string, unknown>> {
+  const content: Array<Record<string, unknown>> = images.map((img) => ({
+    type: "image",
+    source: { type: "base64", media_type: img.mimeType, data: img.cleanBase64 },
+  }));
+  content.push({
+    type: "text",
+    text: extraText ? `${IDENTIFY_PROMPT}\nOCR text already read from the photo:\n${extraText}` : IDENTIFY_PROMPT,
+  });
+
+  const res = await fetch(ANTHROPIC_URL, {
+    method: "POST",
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      "x-api-key": anthropicKey(),
+      "anthropic-version": "2026-10-21",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 1200,
+      thinking: { type: "disabled" },
+      output_config: {
+        effort: "low",
+        format: { type: "json_schema", schema: IDENTIFY_SCHEMA },
+      },
+      messages: [{ role: "user", content }],
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`identify ${model} ${res.status} ${detail.slice(0, 180)}`);
+  }
+  const payload = await res.json();
+  const text = readModelText(payload);
+  if (!text) throw new Error("identify empty");
+  return parseIdentifyJson(text);
+}
+
+async function ebayAppToken(): Promise<string | null> {
+  if (ebayToken && Date.now() < ebayToken.expiresAtMs - 60_000) return ebayToken.value;
+  const { id, secret } = ebayClient();
+  if (!id || !secret) return null;
+  const res = await fetch("https://api.ebay.com/identity/v1/oauth2/token", {
+    method: "POST",
+    signal: AbortSignal.timeout(EBAY_TIMEOUT_MS),
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Authorization: `Basic ${btoa(`${id}:${secret}`)}`,
+    },
+    body: "grant_type=client_credentials&scope=https://api.ebay.com/oauth/api_scope",
+  });
+  if (!res.ok) return null;
+  const json = await res.json() as { access_token?: string; expires_in?: number };
+  if (!json.access_token) return null;
+  ebayToken = {
+    value: json.access_token,
+    expiresAtMs: Date.now() + (json.expires_in ?? 7200) * 1000,
+  };
+  return ebayToken.value;
+}
+
+async function searchEbayBrowse(keywords: string, brand: string, itemType: string): Promise<{
+  listings: Listing[];
+  total: number;
+  prices: number[];
+}> {
+  const token = await ebayAppToken();
+  if (!token || !keywords.trim()) return { listings: [], total: 0, prices: [] };
+  const params = new URLSearchParams({
+    q: keywords,
+    limit: "40",
+    filter: "itemLocationCountry:GB,priceCurrency:GBP,buyingOptions:{FIXED_PRICE|AUCTION}",
+  });
+  const res = await fetch(`https://api.ebay.com/buy/browse/v1/item_summary/search?${params}`, {
+    signal: AbortSignal.timeout(EBAY_TIMEOUT_MS),
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-EBAY-C-MARKETPLACE-ID": "EBAY_GB",
+      Accept: "application/json",
+    },
+  });
+  if (!res.ok) return { listings: [], total: 0, prices: [] };
+  const json = await res.json() as { itemSummaries?: Array<Record<string, unknown>>; total?: number };
+  const listings: Listing[] = [];
+  for (const item of json.itemSummaries ?? []) {
+    const title = String(item.title ?? "").trim();
+    const priceObj = item.price as { value?: string | number; currency?: string } | undefined;
+    const price = Number(priceObj?.value);
+    if (!title || !Number.isFinite(price) || price <= 0.5) continue;
+    if (String(priceObj?.currency ?? "GBP").toUpperCase() !== "GBP") continue;
+    const image = item.image as { imageUrl?: string } | undefined;
+    const hay = title.toLowerCase();
+    let relevance = 0;
+    if (brand && hay.includes(brand.toLowerCase())) relevance += 0.4;
+    if (itemType && hay.includes(itemType.toLowerCase())) relevance += 0.3;
+    listings.push({
+      title,
+      price: Math.round(price * 100) / 100,
+      image_url: String(image?.imageUrl ?? ""),
+      listing_url: String(item.itemWebUrl ?? ""),
+      days_ago: null,
+      relevance_score: relevance,
+    });
+  }
+  listings.sort((a, b) => b.relevance_score - a.relevance_score);
+  return {
+    listings: listings.slice(0, 24),
+    total: typeof json.total === "number" ? json.total : listings.length,
+    prices: listings.map((l) => l.price),
+  };
+}
+
+function comparablesFromListings(listings: Listing[], scanBrand: string) {
+  const top = listings.slice(0, 5).map((listing, i) => ({
+    id: `fast-ebay-${i}`,
+    platform: "ebay" as const,
+    title: listing.title,
+    price: listing.price,
+    date_at: null,
+    days_ago: null,
+    match_percent: Math.round(Math.min(0.95, 0.55 + listing.relevance_score) * 100),
+    url: listing.listing_url,
+  }));
+  const prices = top.map((row) => row.price);
+  const avg = prices.length ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length) : null;
+  const empty = { top5: [], strong_match_count: 0, low_confidence: true };
+  return {
+    ebay: { top5: top, strong_match_count: top.length, low_confidence: top.length < 3 },
+    vinted: empty,
+    depop: empty,
+    all_passing: top,
+    average_price: avg,
+    overall_confidence: top.length >= 3 ? 0.7 : 0.4,
+    brand: scanBrand,
+  };
+}
+
+serve(withRequestLog("analyse-item-fast", async (req, log: RequestLogHandle) => {
+  if (req.method === "OPTIONS") return browserPreflightResponse(req);
+  const started = Date.now();
+  let admin: SupabaseClient | null = null;
+  let userId: string | null = null;
+
+  try {
+    let raw: Record<string, unknown>;
+    try {
+      raw = await req.json() as Record<string, unknown>;
+    } catch {
+      return jsonResponse(req, { error: "Invalid JSON body" }, 400);
+    }
+    const body = pickBody(raw, BODY_KEYS);
+    const images: ValidatedScanImage[] = [];
+    if (Array.isArray(body.images) && body.images.length > 0) {
+      for (const item of body.images.slice(0, 3)) {
+        const rec = item as Record<string, unknown>;
+        const validated = validateScanImageInput(
+          req,
+          String(rec.base64 ?? rec.image_base64 ?? ""),
+          typeof rec.mime === "string" ? rec.mime : typeof rec.mimeType === "string" ? rec.mimeType : undefined,
+        );
+        if (validated instanceof Response) return validated;
+        images.push(validated);
+      }
+    } else {
+      const imageRaw = body.imageBase64 ?? body.image_base64;
+      if (typeof imageRaw !== "string" || !imageRaw.trim()) {
+        return jsonResponse(req, { error: "No image provided" }, 400);
+      }
+      const validated = validateScanImageInput(
+        req,
+        imageRaw,
+        typeof body.mimeType === "string" ? body.mimeType : typeof body.image_type === "string" ? body.image_type : undefined,
+      );
+      if (validated instanceof Response) return validated;
+      images.push(validated);
+    }
+
+    userId = await getUserId(req);
+    if (!userId) return jsonResponse(req, { error: "Sign in to scan" }, 401);
+    log.setUser(userId);
+
+    const serviceKey = env("SUPABASE_SERVICE_ROLE_KEY") || env("SB_KEY");
+    const supabaseUrl = env("SUPABASE_URL");
+    if (serviceKey && supabaseUrl) {
+      admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+    }
+
+    const dryRun = body.dry_run === true;
+    const bypassCache = body.bypass_cache === true;
+    const charityFloor = body.charity_floor === true;
+
+    if (admin && !dryRun) {
+      const limited = await enforceUserRateLimit({
+        admin,
+        userId,
+        functionSlug: RATE_LIMIT_SLUG_ANALYSE_ITEM,
+        req,
+      });
+      if (limited) return limited;
+
+      const { data: profile } = await admin
+        .from("profiles")
+        .select("plan, scans_limit, token_balance, role, partner_shop_id")
+        .eq("id", userId)
+        .maybeSingle();
+      const quotaMessage = scanQuotaBlock(profile);
+      if (quotaMessage) return jsonResponse(req, { error: quotaMessage, message: quotaMessage }, 402);
+    }
+
+    const primary = images[0]!;
+    const sha = await fingerprintFromMultipleScanBase64(images.map((img) => img.cleanBase64));
+    const phash = normalisePhash(body.perceptual_hash);
+    const streamWanted = body.stream === true || body.stream === "true";
+
+    if (admin && !bypassCache) {
+      const keys = [`sha:${sha}`, phash ? `ph:${phash}` : ""].filter(Boolean);
+      const { data: cached } = await admin
+        .from("scan_fast_cache")
+        .select("payload, created_at")
+        .in("cache_key", keys)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const created = cached?.created_at ? Date.parse(String(cached.created_at)) : 0;
+      if (cached?.payload && Date.now() - created < 48 * 60 * 60 * 1000) {
+        const payload = {
+          ...(cached.payload as Record<string, unknown>),
+          scanId: crypto.randomUUID(),
+          identification_from_cache: true,
+          fingerprint_from_cache: true,
+          scanner: "fast",
+          timings_ms: { total: Date.now() - started, cache: true },
+        };
+        if (streamWanted) {
+          return ndjson(req, [
+            { event: "analysis", data: { ai: payload.ai, searchQuery: payload.searchQuery, scanId: payload.scanId } },
+            { event: "complete", data: payload },
+          ]);
+        }
+        return jsonResponse(req, payload, 200);
+      }
+    }
+
+    const tokenPrefetch = ebayAppToken().catch(() => null);
+    const brandsPromise = loadBrands(admin);
+    const ocrPromise = withTimeout(googleOcrCues(primary), VISION_OCR_TIMEOUT_MS, "ocr").catch(() => ({
+      text: "",
+      logoBrand: "",
+      logoConfidence: 0,
+    }));
+    const identifyStarted = Date.now();
+    const [ocr, catalogue, modelRaw] = await Promise.all([
+      ocrPromise,
+      brandsPromise,
+      callIdentifyModel(images, FAST_MODEL, IDENTIFY_TIMEOUT_MS, ""),
+    ]);
+    void tokenPrefetch;
+
+    const ocrHit = brandFromOcrText(`${ocr.text}\n${String(modelRaw.visible_text ?? "")}`, catalogue);
+    let merged = mergeBrandEvidence({
+      modelBrand: String(modelRaw.brand_name ?? ""),
+      modelConfidence: readConfidence(modelRaw.brand_confidence),
+      ocrBrand: ocrHit.brand,
+      ocrConfidence: ocrHit.confidence,
+      logoBrand: ocr.logoBrand,
+      logoConfidence: ocr.logoConfidence,
+      catalogue,
+    });
+
+    let ai: Record<string, unknown> = {
+      ...modelRaw,
+      brand_name: merged.brand || "Unknown",
+      brand_confidence: merged.confidence,
+      condition_grade: normaliseCondition(modelRaw.condition_grade),
+      colour: String(modelRaw.colour ?? ""),
+      item_type: String(modelRaw.item_type ?? ""),
+      product_line: String(modelRaw.product_line ?? ""),
+      material: String(modelRaw.material ?? ""),
+    };
+
+    let brandTrusted = Boolean(merged.brand) && merged.confidence >= 0.7;
+    let searchQuery = buildFastSearchQuery({
+      brand: merged.brand,
+      brandTrusted,
+      productLine: String(ai.product_line ?? ""),
+      itemType: String(ai.item_type ?? ""),
+      colour: String(ai.colour ?? ""),
+      material: String(ai.material ?? ""),
+      modelQuery: String(modelRaw.search_query ?? ""),
+    });
+
+    let secondPass = false;
+    if (needsSecondPass({
+      brand: merged.brand,
+      brandConfidence: merged.confidence,
+      searchQuery,
+      ocrBrand: ocrHit.brand || canonicalBrand(ocr.logoBrand, catalogue),
+    })) {
+      try {
+        const retry = await callIdentifyModel(
+          images,
+          SECOND_MODEL,
+          SECOND_PASS_TIMEOUT_MS,
+          `${ocr.text}\n${String(modelRaw.visible_text ?? "")}`.trim(),
+        );
+        secondPass = true;
+        const retryOcr = brandFromOcrText(`${ocr.text}\n${String(retry.visible_text ?? "")}`, catalogue);
+        merged = mergeBrandEvidence({
+          modelBrand: String(retry.brand_name ?? merged.brand),
+          modelConfidence: readConfidence(retry.brand_confidence),
+          ocrBrand: retryOcr.brand || ocrHit.brand,
+          ocrConfidence: Math.max(retryOcr.confidence, ocrHit.confidence),
+          logoBrand: ocr.logoBrand,
+          logoConfidence: ocr.logoConfidence,
+          catalogue,
+        });
+        ai = {
+          ...ai,
+          ...retry,
+          brand_name: merged.brand || "Unknown",
+          brand_confidence: merged.confidence,
+          condition_grade: normaliseCondition(retry.condition_grade ?? ai.condition_grade),
+        };
+        brandTrusted = Boolean(merged.brand) && merged.confidence >= 0.7;
+        searchQuery = buildFastSearchQuery({
+          brand: merged.brand,
+          brandTrusted,
+          productLine: String(ai.product_line ?? ""),
+          itemType: String(ai.item_type ?? ""),
+          colour: String(ai.colour ?? ""),
+          material: String(ai.material ?? ""),
+          modelQuery: String(retry.search_query ?? ""),
+        });
+      } catch (err) {
+        console.warn("second pass skipped:", err instanceof Error ? err.message : "unknown");
+      }
+    }
+
+    const priced = buildPricingSearch(ai);
+    ai = {
+      ...ai,
+      brand_name: priced.brand || (merged.brand && merged.confidence >= 0.55 ? merged.brand : "Unknown"),
+      brand_guess: priced.brandGuess || merged.brand,
+      brand_needs_check: priced.brandNeedsCheck,
+      product_line: priced.productLine,
+    };
+    if (priced.brand) {
+      brandTrusted = true;
+      searchQuery = buildFastSearchQuery({
+        brand: priced.brand,
+        brandTrusted: true,
+        productLine: priced.productLine,
+        itemType: String(ai.item_type ?? ""),
+        colour: String(ai.colour ?? ""),
+        material: String(ai.material ?? ""),
+        modelQuery: searchQuery,
+      });
+    }
+
+    const identifyMs = Date.now() - identifyStarted;
+    const scanId = crypto.randomUUID();
+    const fingerprint = fastFingerprintId(
+      String(ai.brand_guess ?? ai.brand_name ?? ""),
+      String(ai.item_type ?? ""),
+      String(ai.colour ?? ""),
+      String(ai.condition_grade ?? "GOOD"),
+    );
+
+    const analysisEvent = {
+      event: "analysis",
+      data: {
+        ai,
+        imageUrl: "",
+        searchQuery,
+        scanId,
+        fingerprint,
+        identification_from_cache: false,
+        scanner: "fast",
+      },
+    };
+
+    const finish = async () => {
+      const priceStarted = Date.now();
+      const brandName = String(ai.brand_name ?? "Unknown");
+      const itemType = String(ai.item_type ?? "");
+      const [brandRow, browse, whitelist] = await Promise.all([
+        admin && brandName !== "Unknown"
+          ? admin.from("brands")
+            .select("brand_name, brand_tier, baseline_resale_gbp, ebay_min, ebay_max, display_tier")
+            .ilike("brand_name", brandName)
+            .limit(1)
+            .maybeSingle()
+          : Promise.resolve({ data: null }),
+        withTimeout(searchEbayBrowse(searchQuery, brandTrusted ? brandName : "", itemType), EBAY_TIMEOUT_MS + 200, "ebay")
+          .catch(() => ({ listings: [] as Listing[], total: 0, prices: [] as number[] })),
+        admin && brandName !== "Unknown"
+          ? admin.from("item_whitelist")
+            .select("brand, item_type, listing_title, price, platform, image_url, listing_url")
+            .ilike("brand", brandName)
+            .limit(80)
+          : Promise.resolve({ data: [] as WhitelistRow[] }),
+      ]);
+
+      const brandData = (brandRow as { data: Record<string, unknown> | null }).data ?? null;
+      const baseline = Number(brandData?.baseline_resale_gbp ?? 40) || 40;
+      const band = whitelistPriceBand(((whitelist as { data: WhitelistRow[] | null }).data ?? []), itemType);
+      const condition = normaliseCondition(ai.condition_grade);
+      const pricedResale = resolveFastResale({
+        browsePrices: browse.prices,
+        browseTotal: browse.total,
+        whitelistMedian: band.median,
+        whitelistCount: band.count,
+        brandBaseline: baseline,
+        conditionGrade: condition,
+      });
+      const compCount = Math.max(pricedResale.compCount, browse.listings.length);
+      const insufficient = compCount < MIN_EBAY_COMPS_FOR_DISPLAY && pricedResale.source !== "item_whitelist";
+      const buyPrice = body.buy_price ? parseFloat(String(body.buy_price)) : 0;
+      let margin = buildMargin(pricedResale.resaleGbp, Number.isFinite(buyPrice) ? buyPrice : 0);
+      if (insufficient) {
+        margin = { ...margin, resale_gbp: 0, platform_fee_gbp: 0, net_profit_gbp: null, max_buy_price_gbp: 0, roi_percent: null };
+      }
+      const decision = listingDecision(insufficient, margin.net_profit_gbp);
+      const comparables = comparablesFromListings(browse.listings, brandName);
+      const flip = calculateFlipScore({
+        ebaySoldCards: browse.listings.map(() => ({ days_ago: null })),
+        ebayPrices: browse.prices,
+        brandRow: brandData,
+        condition_grade: condition,
+        buy_price_gbp: margin.buy_price_gbp,
+        net_profit_gbp: margin.net_profit_gbp,
+        roi_percent: margin.roi_percent,
+        resale_gbp: margin.resale_gbp,
+        liveListingTotal: Math.max(1, browse.listings.length),
+        soldMarkersOnPage: browse.total,
+        month: new Date().getUTCMonth() + 1,
+        itemKeywords: [brandName, itemType, String(ai.colour ?? "")],
+      });
+      const bucket = String(ai.item_type_bucket ?? "MED").toUpperCase();
+      const mScore = calculateMScore({
+        soldLast7: flip.breakdown.sold_velocity.d7,
+        soldLast30: flip.breakdown.sold_velocity.d30,
+        liveListings: Math.max(1, browse.listings.length),
+        avgPrice: pricedResale.resaleGbp,
+        minPrice: browse.prices.length ? Math.min(...browse.prices) : pricedResale.resaleGbp,
+        maxPrice: browse.prices.length ? Math.max(...browse.prices) : pricedResale.resaleGbp,
+        netProfit: margin.net_profit_gbp ?? 0,
+        brandTier: mScoreTierFromBrandRow(brandData, ["HIGH", "MED", "LOW"].includes(bucket) ? bucket : "MED"),
+        conditionGrade: condition,
+        itemType,
+        brandConfidence: readConfidence(ai.brand_confidence),
+        buyPrice: margin.buy_price_gbp ?? 0,
+        listingCountUsed: browse.prices.length,
+        month: new Date().getUTCMonth() + 1,
+      });
+
+      const full: Record<string, unknown> = {
+        ai,
+        brand: brandData,
+        livePrices: {
+          ebay: { avg: insufficient ? 0 : margin.resale_gbp, listings: browse.listings.length, soldCount: browse.total, scraped: browse.listings.length > 0 },
+          vinted: { avg: 0, listings: 0, scraped: false },
+          depop: { avg: 0, listings: 0, scraped: false },
+        },
+        searchQuery,
+        optimised_query: searchQuery,
+        scanId,
+        imageUrl: "",
+        margin,
+        resale_price: insufficient ? null : margin.resale_gbp,
+        insufficient_sold_data: insufficient,
+        ebay_sold_comp_count: compCount,
+        ebay_low_confidence: insufficient,
+        ebay_average_sold_price: pricedResale.resaleGbp,
+        min_sold_comps_required: MIN_EBAY_COMPS_FOR_DISPLAY,
+        decision,
+        fingerprint,
+        share_token: null,
+        scanPersist: { ok: false, skipped: true, reason: dryRun || charityFloor ? "dry_run" : "deferred" },
+        scraped_at: new Date().toISOString(),
+        used_fallback_resale: !pricedResale.usedLiveEbay,
+        price_extraction_method: "browse_api",
+        price_extraction_methods: { ebay: "browse_api" },
+        sold_comp_previews: browse.listings.slice(0, 3).map((listing, i) => ({
+          id: `fast-preview-${scanId.slice(0, 8)}-${i}`,
+          scan_id: scanId,
+          platform: "ebay",
+          title: listing.title,
+          price_gbp: listing.price,
+          image_url: listing.image_url || null,
+          listing_url: listing.listing_url || null,
+          days_ago: null,
+        })),
+        flip_score: flip.score,
+        flip_score_breakdown: flip.breakdown,
+        m_score: mScore.score,
+        m_score_breakdown: mScore,
+        sold_velocity: { d7: flip.breakdown.sold_velocity.d7, d30: flip.breakdown.sold_velocity.d30 },
+        vision_trend_hint: Number(ai.trend_score ?? 5) || 5,
+        comparables,
+        comparables_average_price: comparables.average_price,
+        comparables_overall_confidence: comparables.overall_confidence,
+        identification_from_cache: false,
+        scanner: "fast",
+        second_pass: secondPass,
+        brand_source: merged.source,
+        price_source: pricedResale.source,
+        timings_ms: {
+          identify: identifyMs,
+          price: Date.now() - priceStarted,
+          total: Date.now() - started,
+        },
+        pipeline_report: {
+          pipeline_status: insufficient ? "partial" : "ok",
+          issue_category: "none",
+          primary_code: null,
+          user_message: insufficient ? "Limited data — browse manually" : "",
+          stages: {
+            vision: { status: "ok" },
+            ebay_scrape: { status: browse.listings.length ? "ok" : "warn", code: "browse_api" },
+            pricing: { status: insufficient ? "warn" : "ok" },
+          },
+        },
+      };
+
+      if (admin && !dryRun && !charityFloor) {
+        const persist = await persistScan({
+          admin,
+          userId: userId!,
+          scanId,
+          ai,
+          brandName,
+          condition,
+          margin,
+          decision,
+          fingerprint,
+          full,
+          sha,
+          phash,
+          listings: browse.listings,
+        });
+        full.scanPersist = persist.ok
+          ? { ok: true }
+          : { ok: false, error: "error" in persist ? persist.error : { code: "insert", message: "insert failed" } };
+        full.share_token = persist.ok ? persist.share_token : null;
+      }
+      return full;
+    };
+
+    if (streamWanted) {
+      const cors = corsHeadersForRequest(req);
+      const enc = new TextEncoder();
+      const stream = new ReadableStream({
+        async start(controller) {
+          const push = (obj: unknown) => controller.enqueue(enc.encode(`${JSON.stringify(obj)}\n`));
+          try {
+            push(analysisEvent);
+            const full = await finish();
+            push({ event: "complete", data: full });
+          } catch (err) {
+            push({
+              event: "error",
+              message: err instanceof Error ? err.message : "Scan failed",
+              status: 500,
+            });
+            if (admin) await recordScanFailureStreak(admin, userId);
+          } finally {
+            controller.close();
+          }
+        },
+      });
+      return new Response(stream, { status: 200, headers: { ...cors, "Content-Type": "application/x-ndjson" } });
+    }
+
+    return jsonResponse(req, await finish(), 200);
+  } catch (err) {
+    console.error("analyse-item-fast:", err instanceof Error ? err.message : "unknown");
+    if (admin) await recordScanFailureStreak(admin, userId);
+    return jsonResponse(req, { error: "Scan failed", message: "Internal server error" }, 500);
+  }
+}));
+
+function ndjson(req: Request, events: unknown[]): Response {
+  const body = events.map((event) => JSON.stringify(event)).join("\n") + "\n";
+  return new Response(body, {
+    status: 200,
+    headers: { ...corsHeadersForRequest(req), "Content-Type": "application/x-ndjson" },
+  });
+}
+
+async function persistScan(args: {
+  admin: SupabaseClient;
+  userId: string;
+  scanId: string;
+  ai: Record<string, unknown>;
+  brandName: string;
+  condition: string;
+  margin: ReturnType<typeof buildMargin>;
+  decision: string;
+  fingerprint: string;
+  full: Record<string, unknown>;
+  sha: string;
+  phash: string | null;
+  listings: Listing[];
+}) {
+  const { error } = await args.admin.from("scans").insert({
+    id: args.scanId,
+    user_id: args.userId,
+    brand_name: args.brandName,
+    brand_confidence: args.ai.brand_confidence ?? 0,
+    item_type_bucket: String(args.ai.item_type_bucket ?? "MED"),
+    condition_grade: args.condition,
+    trend_score: Math.min(15, Math.max(0, Number(args.ai.trend_score ?? 5) || 5)),
+    flip_score: args.full.flip_score,
+    flip_score_breakdown: args.full.flip_score_breakdown,
+    m_score: args.full.m_score,
+    m_score_breakdown: args.full.m_score_breakdown,
+    buy_price_gbp: args.margin.buy_price_gbp,
+    expected_resale_gbp: args.full.resale_price,
+    resale_adj_gbp: args.full.resale_price,
+    net_gbp: args.margin.net_profit_gbp,
+    profit_gbp: args.margin.net_profit_gbp,
+    roi: args.margin.roi_percent,
+    mode: "STANDARD",
+    platform: "web",
+    decision: args.decision,
+    fingerprint: args.fingerprint,
+  });
+  if (error) {
+    console.warn("fast scans insert:", error.message);
+    return { ok: false as const, error: { code: String(error.code ?? "insert"), message: error.message } };
+  }
+
+  schedule((async () => {
+    if (args.listings.length > 0) {
+      const { error: cacheErr } = await args.admin.from("listing_cache").insert(
+        args.listings.slice(0, 12).map((listing) => ({
+          scan_id: args.scanId,
+          platform: "ebay",
+          title: listing.title,
+          price_gbp: listing.price,
+          image_url: listing.image_url || null,
+          listing_url: listing.listing_url || null,
+          days_ago: null,
+          relevance_score: listing.relevance_score,
+        })),
+      );
+      if (cacheErr) console.warn("fast listing_cache:", cacheErr.message);
+    }
+    const payload = { ...args.full, scanPersist: { ok: true } };
+    const rows = [
+      { cache_key: `sha:${args.sha}`, phash: args.phash, payload },
+      ...(args.phash ? [{ cache_key: `ph:${args.phash}`, phash: args.phash, payload }] : []),
+    ];
+    const { error: fastErr } = await args.admin.from("scan_fast_cache").upsert(rows, { onConflict: "cache_key" });
+    if (fastErr) console.warn("scan_fast_cache:", fastErr.message);
+  })());
+
+  const { data: tokenRow } = await args.admin.from("scans").select("share_token").eq("id", args.scanId).maybeSingle();
+  const share = (tokenRow as { share_token?: string } | null)?.share_token;
+  return { ok: true as const, share_token: typeof share === "string" ? share : null };
+}
