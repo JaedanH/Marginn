@@ -35,6 +35,7 @@ import { fastFingerprintId } from "./fingerprint.ts";
 import {
   IDENTIFY_PROMPT,
   IDENTIFY_SCHEMA,
+  expandIdentifyKeys,
   parseIdentifyJson,
   readModelText,
 } from "./identifySchema.ts";
@@ -262,10 +263,10 @@ async function callIdentifyModelOmittingThinking(
   }
   const payload = await res.json();
   const input = toolInputFromMessage(payload);
-  if (input) return input;
+  if (input) return expandIdentifyKeys(input);
   const text = readModelText(payload);
   if (!text) throw new Error("identify empty");
-  return parseIdentifyJson(text);
+  return expandIdentifyKeys(parseIdentifyJson(text));
 }
 
 function withThinking(body: Record<string, unknown>, model: string, errorText = ""): Record<string, unknown> {
@@ -394,7 +395,45 @@ async function identifyWithFallback(
     return { ai: won.ai, fallback: false, winner: won.winner, model: won.model };
   } catch (err) {
     console.warn("identify hedge:", err instanceof Error ? err.message : "unknown");
-    return { ai: partialIdentification(), fallback: true, winner: "none", model: primaryModel };
+    const partial = earlyPriceHint;
+    if (partial?.itemType) {
+      return {
+        ai: {
+          brand_name: partial.brand || "Unknown",
+          brand_confidence: partial.confidence || 0,
+          item_type: partial.itemType,
+          product_line: "",
+          colour: "",
+          item_type_bucket: "",
+        },
+        fallback: true,
+        winner: "partial",
+        model: primaryModel,
+      };
+    }
+    try {
+      const ai = await identifyOnce(small, IDENTIFY_TIMEOUT_MS, primaryModel);
+      return { ai, fallback: false, winner: "retry", model: primaryModel };
+    } catch (retryErr) {
+      console.warn("identify retry:", retryErr instanceof Error ? retryErr.message : "unknown");
+      const again = earlyPriceHint;
+      if (again?.itemType) {
+        return {
+          ai: {
+            brand_name: again.brand || "Unknown",
+            brand_confidence: again.confidence || 0,
+            item_type: again.itemType,
+            product_line: "",
+            colour: "",
+            item_type_bucket: "",
+          },
+          fallback: true,
+          winner: "partial",
+          model: primaryModel,
+        };
+      }
+      return { ai: partialIdentification(), fallback: true, winner: "none", model: primaryModel };
+    }
   }
 }
 
@@ -468,7 +507,7 @@ async function callGeminiIdentify(
   const json = await res.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
   const text = json.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
   if (!text) throw new Error("gemini empty");
-  return parseIdentifyJson(text);
+  return expandIdentifyKeys(parseIdentifyJson(text));
 }
 
 async function callIdentifyModel(
@@ -526,10 +565,10 @@ async function callIdentifyModel(
     cache_read_tokens: streamed.usage.cacheReadTokens,
     cache_write_tokens: streamed.usage.cacheWriteTokens,
   }));
-  if (streamed.toolInput) return streamed.toolInput;
+  if (streamed.toolInput) return expandIdentifyKeys(streamed.toolInput);
   if (streamed.text) {
     try {
-      return parseIdentifyJson(streamed.text);
+      return expandIdentifyKeys(parseIdentifyJson(streamed.text));
     } catch (err) {
       console.warn("identify stream parse:", err instanceof Error ? err.message : "unknown");
     }
@@ -578,10 +617,10 @@ async function callIdentifyModelFinal(
   }
   const payload = await res.json();
   const input = toolInputFromMessage(payload);
-  if (input) return input;
+  if (input) return expandIdentifyKeys(input);
   const text = readModelText(payload);
   if (!text) throw new Error("identify empty");
-  return parseIdentifyJson(text);
+  return expandIdentifyKeys(parseIdentifyJson(text));
 }
 
 async function callIdentifyModelJson(
@@ -614,10 +653,10 @@ async function callIdentifyModelJson(
   }
   const payload = await res.json();
   const input = toolInputFromMessage(payload);
-  if (input) return input;
+  if (input) return expandIdentifyKeys(input);
   const text = readModelText(payload);
   if (!text) throw new Error("identify empty");
-  return parseIdentifyJson(text);
+  return expandIdentifyKeys(parseIdentifyJson(text));
 }
 
 let identifyTtftMs = 0;
@@ -986,6 +1025,8 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       logoBrand: ocr.logoBrand,
       logoConfidence: ocr.logoConfidence,
       catalogue,
+      itemType: String(modelRaw.item_type ?? earlyPriceHint?.itemType ?? ""),
+      ocrExact: ocrHit.exact,
     });
     const streamedBrand = earlyPriceHint?.brand?.trim() ?? "";
     if (!merged.brand && streamedBrand && streamedBrand.toLowerCase() !== "unknown") {

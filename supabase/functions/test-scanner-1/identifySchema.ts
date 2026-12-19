@@ -3,21 +3,14 @@
 export const IDENTIFY_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: [
-    "brand_name",
-    "brand_confidence",
-    "product_line",
-    "item_type",
-    "colour",
-    "item_type_bucket",
-  ],
+  required: ["b", "c", "p", "t", "k", "u"],
   properties: {
-    brand_name: { type: "string" },
-    brand_confidence: { type: "number" },
-    product_line: { type: "string" },
-    item_type: { type: "string" },
-    colour: { type: "string" },
-    item_type_bucket: { type: "string" },
+    b: { type: "string" },
+    c: { type: "number" },
+    p: { type: "string" },
+    t: { type: "string" },
+    k: { type: "string" },
+    u: { type: "string" },
   },
 } as const;
 
@@ -38,6 +31,19 @@ item_type_bucket must be one of: HIGH, MED, LOW.
 visible_text is every word you can read on the item.`;
 
 export { parseIdentifyPayload as parseIdentifyJson } from "./identifyStream.ts";
+
+/** Expand the short identify keys used to keep the tool output small. */
+export function expandIdentifyKeys(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...raw,
+    brand_name: raw.brand_name ?? raw.b ?? "",
+    brand_confidence: raw.brand_confidence ?? raw.c ?? 0,
+    product_line: raw.product_line ?? raw.p ?? "",
+    item_type: raw.item_type ?? raw.t ?? "",
+    colour: raw.colour ?? raw.k ?? "",
+    item_type_bucket: raw.item_type_bucket ?? raw.u ?? "",
+  };
+}
 
 export function readModelText(payload: unknown): string {
   const content = (payload as { content?: Array<{ type?: string; text?: string }> })?.content;

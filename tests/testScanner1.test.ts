@@ -271,10 +271,11 @@ describe("fast scanner brand cues", () => {
     equal(brandFromOcrText("MAKITA 18V").brand, "Makita");
     equal(brandFromOcrText("PYREX").brand, "Pyrex");
     equal(brandFromOcrText("PRIMARK size 12").brand, "Primark");
-    equal(brandFromOcrText("ZARAWOMAN").brand, "Zara");
+    equal(brandFromOcrText("ZARA WOMAN").brand, "Zara");
     equal(brandFromOcrText("GEORGE AT ASDA").brand, "George");
-    equal(brandFromOcrText("PAULCOSTELLOE").brand, "Paul Costelloe");
+    equal(brandFromOcrText("PAUL COSTELLOE").brand, "Paul Costelloe");
     equal(brandFromOcrText("MAKITA").brand, "Makita");
+    equal(brandFromOcrText("ZARAWOMAN").brand, "");
     equal(brandFromOcrText("GEORGE AT ASDA").brand, "George");
     equal(brandFromOcrText("PAUL COSTELLOE LONDON").brand, "Paul Costelloe");
     equal(brandFromOcrText("RADLEY LONDON").brand, "Radley");
@@ -366,6 +367,20 @@ describe("fast scanner brand cues", () => {
       logoConfidence: 0,
     });
     equal(merged.brand, "Primark");
+  });
+
+  test("rejects an OCR-only Rapha brand on a handbag", () => {
+    const merged = mergeBrandEvidence({
+      modelBrand: "Unknown",
+      modelConfidence: 0.2,
+      ocrBrand: "Rapha",
+      ocrConfidence: 0.84,
+      logoBrand: "",
+      logoConfidence: 0,
+      itemType: "handbag",
+      ocrExact: true,
+    });
+    equal(merged.brand, "");
   });
 
   test("OCR Primark wins over a weaker logo guess", () => {

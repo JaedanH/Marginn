@@ -162,9 +162,9 @@ export function isKnownBrand(raw: string, catalogue: readonly BrandCatalogueRow[
 export function brandFromOcrText(
   ocrText: string,
   catalogue: readonly BrandCatalogueRow[] = [],
-): { brand: string; confidence: number } {
+): { brand: string; confidence: number; exact: boolean } {
   const hay = ` ${ocrText.toLowerCase().replace(/[^a-z0-9'+\s]/g, " ")} `.replace(/\s+/g, " ");
-  if (hay.trim().length < 2) return { brand: "", confidence: 0 };
+  if (hay.trim().length < 2) return { brand: "", confidence: 0, exact: false };
 
   const candidates: string[] = [];
   for (const row of catalogue) {
@@ -175,20 +175,88 @@ export function brandFromOcrText(
   for (const alias of Object.keys(BRAND_ALIASES)) candidates.push(alias);
 
   let best = "";
+  let bestExact = false;
   for (const candidate of candidates) {
     const needle = candidate.toLowerCase().trim();
     if (needle.length < 3) continue;
     const phrase = ` ${needle} `;
-    const compactNeedle = needle.replace(/[^a-z0-9]+/g, "");
-    const compactHay = hay.replace(/[^a-z0-9]+/g, "");
-    const compactHit = compactNeedle.length >= 4 && compactHay.includes(compactNeedle);
-    if (!hay.includes(phrase) && !hay.includes(` ${needle.replace(/'/g, "")} `) && !compactHit) continue;
-    if (needle.length > best.length) best = candidate;
+    const exact = hay.includes(phrase) || hay.includes(` ${needle.replace(/'/g, "")} `);
+    const near = !exact && nearExactToken(hay, needle);
+    if (!exact && !near) continue;
+    if (needle.length > best.length) {
+      best = candidate;
+      bestExact = exact;
+    }
   }
-  if (!best) return { brand: "", confidence: 0 };
+  if (!best) return { brand: "", confidence: 0, exact: false };
   const brand = preferVisibleBrand(ocrText, canonicalBrand(best, catalogue), catalogue);
-  const confidence = brand.length >= 8 ? 0.92 : 0.84;
-  return { brand, confidence };
+  const confidence = brand.length >= 8 ? 0.92 : 0.86;
+  return { brand, confidence, exact: bestExact };
+}
+
+/** One-character OCR slip, and only for brand tokens of 6 or more letters. */
+function nearExactToken(hay: string, needle: string): boolean {
+  if (needle.length < 6 || needle.includes(" ")) return false;
+  for (const token of hay.trim().split(/\s+/)) {
+    if (token.length < 6 || Math.abs(token.length - needle.length) > 1) continue;
+    if (editDistanceAtMostOne(token, needle)) return true;
+  }
+  return false;
+}
+
+function editDistanceAtMostOne(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i += 1;
+      j += 1;
+      continue;
+    }
+    edits += 1;
+    if (edits > 1) return false;
+    if (a.length > b.length) i += 1;
+    else if (b.length > a.length) j += 1;
+    else {
+      i += 1;
+      j += 1;
+    }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+
+/** Category a brand is sold in. Missing means OCR-only use needs an exact token. */
+export const BRAND_CATEGORY: Record<string, string> = {
+  rapha: "cycling",
+  makita: "tools",
+  "le creuset": "kitchen",
+  pyrex: "kitchen",
+  denby: "kitchen",
+  barbour: "outerwear",
+  "paul costelloe": "fashion",
+  zara: "fashion",
+  george: "fashion",
+  primark: "fashion",
+  uniqlo: "fashion",
+  "dr martens": "footwear",
+  nike: "footwear",
+};
+
+export function ocrBrandFitsItem(brand: string, itemType: string, exact: boolean): boolean {
+  const category = BRAND_CATEGORY[brand.trim().toLowerCase()];
+  if (!category) return exact;
+  const type = itemType.trim().toLowerCase();
+  if (!type) return exact;
+  if (category === "cycling") return /\b(jersey|bib|cycle|cycling|gilet)\b/.test(type);
+  if (category === "tools") return /\b(drill|saw|driver|tool|battery)\b/.test(type);
+  if (category === "kitchen") return /\b(dish|casserole|pan|pot|plate|mug|bowl|bottle)\b/.test(type);
+  if (category === "footwear") return /\b(boot|shoe|trainer|sandal)\b/.test(type);
+  if (category === "outerwear") return /\b(jacket|coat|gilet|puffer)\b/.test(type);
+  if (category === "fashion") return !/\b(drill|saw|casserole)\b/.test(type);
+  return exact;
 }
 
 export function mergeBrandEvidence(input: {
@@ -199,6 +267,8 @@ export function mergeBrandEvidence(input: {
   logoBrand: string;
   logoConfidence: number;
   catalogue?: readonly BrandCatalogueRow[];
+  itemType?: string;
+  ocrExact?: boolean;
 }): { brand: string; confidence: number; source: "logo" | "ocr" | "model" | "none" } {
   const catalogue = input.catalogue ?? [];
   const logoRaw = canonicalBrand(stripLegalName(input.logoBrand) || input.logoBrand, catalogue);
@@ -214,7 +284,9 @@ export function mergeBrandEvidence(input: {
     return true;
   };
 
-  if (acceptCue(ocrRaw, input.ocrConfidence, 0.8)) {
+  const ocrFits = ocrBrandFitsItem(ocrRaw, input.itemType ?? "", input.ocrExact !== false);
+  const modelUnknown = !modelKnown;
+  if (acceptCue(ocrRaw, input.ocrConfidence, 0.8) && (!modelUnknown || ocrFits)) {
     const modelAgrees = modelKnown && model.toLowerCase() === ocrRaw.toLowerCase();
     return {
       brand: ocrRaw,

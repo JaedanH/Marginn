@@ -208,9 +208,9 @@ export function createIdentifySseParser(now: () => number = () => Date.now()) {
 }
 
 export function partialBrandAndType(text: string): { brand: string; itemType: string; confidence: number } | null {
-  const brand = text.match(/"brand_name"\s*:\s*"([^"]+)"/)?.[1]?.trim() ?? "";
-  const itemType = text.match(/"item_type"\s*:\s*"([^"]+)"/)?.[1]?.trim() ?? "";
-  const confidenceRaw = text.match(/"brand_confidence"\s*:\s*([0-9.]+)/)?.[1] ?? "";
+  const brand = text.match(/"(?:brand_name|b)"\s*:\s*"([^"]+)"/)?.[1]?.trim() ?? "";
+  const itemType = text.match(/"(?:item_type|t)"\s*:\s*"([^"]+)"/)?.[1]?.trim() ?? "";
+  const confidenceRaw = text.match(/"(?:brand_confidence|c)"\s*:\s*([0-9.]+)/)?.[1] ?? "";
   const confidence = Number(confidenceRaw);
   if (!brand || !itemType) return null;
   return { brand, itemType, confidence: Number.isFinite(confidence) ? confidence : 0 };
