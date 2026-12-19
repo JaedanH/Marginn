@@ -194,8 +194,8 @@ export default function HistoryPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-8">
-        <div className="flex items-center justify-between">
+      <div className="min-w-0 space-y-8 overflow-x-hidden">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <h1 className="text-3xl font-bold text-black">Scan History</h1>
           <p className="text-gray-600">
             {totalScanCount != null ? totalScanCount : scanHistory.length} scans total
@@ -207,7 +207,7 @@ export default function HistoryPage() {
 
         <Card className="overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full">
+            <table className="w-full min-w-[40rem]">
               <thead className="bg-gray-50">
                 <tr>
                   <th className="text-left py-4 px-6 font-semibold text-gray-700">Date</th>

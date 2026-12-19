@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { resolvePhotoUrl } from '../../listings/photoStore';
 import { STATUS_LABEL, type WorkflowStatus } from '../../listings/workflow';
 
 const TONE: Record<WorkflowStatus, string> = {
@@ -16,12 +18,28 @@ export default function StatusBadge({ status }: { status: WorkflowStatus }) {
 }
 
 export function Thumb({ src, alt, className = '' }: { src: string | null; alt: string; className?: string }) {
-  if (!src) {
+  const [resolved, setResolved] = useState<string | null>(src && !src.startsWith('listing-photos:') ? src : null);
+
+  useEffect(() => {
+    let cancel = false;
+    if (!src) {
+      setResolved(null);
+      return;
+    }
+    void resolvePhotoUrl(src).then((url) => {
+      if (!cancel) setResolved(url);
+    });
+    return () => {
+      cancel = true;
+    };
+  }, [src]);
+
+  if (!resolved) {
     return (
       <div className={`flex items-center justify-center bg-[#e8f2ec] text-sm font-semibold text-[#1a3d2b] ${className}`}>
-        {alt.slice(0, 1).toUpperCase()}
+        {alt.slice(0, 1).toUpperCase() || '·'}
       </div>
     );
   }
-  return <img src={src} alt={alt} className={`object-cover ${className}`} />;
+  return <img src={resolved} alt={alt} className={`object-cover ${className}`} />;
 }

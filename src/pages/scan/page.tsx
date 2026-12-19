@@ -8,7 +8,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { supabase, edgeFunctionAuthHeaders } from '@/supabaseClient';
-import { supabaseFunctionUrl, supabaseProjectUrl } from '../../lib/supabaseFunctions';
+import { supabaseFunctionUrl } from '../../lib/supabaseFunctions';
 import {
   buildEffectiveMargin,
   encodeImageForScan,
@@ -1032,21 +1032,16 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
   useEffect(() => {
     const anon = import.meta.env.VITE_PUBLIC_SUPABASE_ANON_KEY as string | undefined;
     if (!anon) return;
-    fetch(`${supabaseProjectUrl()}/rest/v1/brands?select=*`, {
-      headers: {
-        apikey: anon,
-        Authorization: `Bearer ${anon}`,
-        "Content-Type": "application/json",
-        Prefer: "count=exact",
-      },
-    })
-      .then(async (r) => {
-        const count = r.headers.get('content-range');
-        const data = await r.json();
-        const total = count ? parseInt(count.split('/')[1], 10) : (Array.isArray(data) ? data.length : 0);
-        setBrandsCount(total);
-      })
-      .catch((e) => console.log('Error:', e));
+    void supabase
+      .from('brands')
+      .select('id', { count: 'exact', head: true })
+      .then(({ count, error }) => {
+        if (error) {
+          console.log('Error:', error.message);
+          return;
+        }
+        setBrandsCount(count ?? 0);
+      });
   }, []);
 
   const addStagedFiles = (files: FileList | File[]) => {
@@ -1789,11 +1784,11 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
   if (embedded) {
     return (
       <>
-      <div className="bg-white rounded-2xl border border-gray-100 p-6 w-full">
-        <div className="flex gap-6 w-full">
+      <div className="w-full min-w-0 overflow-x-hidden rounded-2xl border border-gray-100 bg-white p-4 sm:p-6">
+        <div className="flex w-full min-w-0 flex-col gap-6 lg:flex-row">
 
           {/* ── LEFT COLUMN — 45% ── */}
-          <div className="w-[45%] flex-shrink-0 flex flex-col gap-4">
+          <div className="flex w-full min-w-0 flex-col gap-4 lg:w-[45%] lg:flex-shrink-0">
             <div>
               <label className="block text-xs font-semibold text-gray-700 mb-1.5">What you pay in-store (£)</label>
               <div className="relative">
@@ -2077,10 +2072,10 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
 
   return (
     <>
-    <div className={embedded ? 'flex flex-col' : 'min-h-screen bg-gray-50 flex flex-col'}>
+    <div className={embedded ? 'flex min-w-0 flex-col overflow-x-hidden' : 'flex min-h-screen min-w-0 flex-col overflow-x-hidden bg-gray-50'}>
       {/* Top Bar */}
-      <header className={`bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between${embedded ? ' hidden' : ''}`}>
-        <div className="flex items-center gap-4">
+      <header className={`flex min-w-0 items-center justify-between gap-2 border-b border-gray-100 bg-white px-3 py-3 sm:px-6 sm:py-4${embedded ? ' hidden' : ''}`}>
+        <div className="flex min-w-0 items-center gap-2 sm:gap-4">
           <Link to="/" className="text-2xl font-bold text-black tracking-tight">Marginn</Link>
           <Link
             to="/dashboard"
@@ -2090,14 +2085,14 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
             Dashboard
           </Link>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           {/* Tab switcher */}
-          <div className="flex items-center bg-gray-100 rounded-full p-1 gap-1">
+          <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-full bg-gray-100 p-1">
             {(['scan', 'results', 'saved', 'bought'] as const).map((tab) => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
-                className={`px-4 py-1.5 rounded-full text-sm font-medium transition-all whitespace-nowrap cursor-pointer capitalize ${
+                className={`shrink-0 px-3 py-1.5 rounded-full text-sm font-medium transition-all whitespace-nowrap cursor-pointer capitalize sm:px-4 ${
                   activeTab === tab ? 'bg-white text-black shadow-sm' : 'text-gray-500 hover:text-gray-700'
                 }`}
               >

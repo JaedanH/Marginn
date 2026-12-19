@@ -36,6 +36,7 @@ import {
   type ShopCondition,
 } from '../../charity/pricingGuide';
 import { endSession, errorText, savePricedItem, startSession } from '../../charity/api';
+import { resolveBrandAndStyle } from '../../charity/brandStyle';
 import type { OnlineReason, OnlineValueSource } from '../../charity/priceAdvice';
 import type { MediaRailDraft } from '../../charity/scan/mediaPricing';
 import { downloadCsv, pricedItemsToCsv } from '../../charity/csv';
@@ -201,8 +202,8 @@ export default function FloorPage() {
     return {
       id: 'current',
       category,
-      brand: brand.trim(),
-      style: style.trim(),
+      brand: resolveBrandAndStyle(brand, style).brand,
+      style: resolveBrandAndStyle(brand, style).style,
       condition,
       price: advice.suggestedPriceGbp,
       sendOnline: advice.sellOnline,
@@ -258,17 +259,19 @@ export default function FloorPage() {
       const result = await identifyPhotos(shots, { clip });
       setPhotoWasRead(true);
       if (result.category.value) setCategory(result.category.value);
+      if (result.condition.value) setCondition(result.condition.value);
       const hinted = brand.trim();
       const staffAlreadyConfirmed = (conf.brand ?? 0) >= BRAND_ACCEPT_CONFIDENCE;
-      const readBrand = result.brand.value || hinted;
+      const mapped = resolveBrandAndStyle(result.brand.value || hinted, result.style.value || style);
+      const readBrand = mapped.brand;
       const confirmed = result.brand.confidence >= BRAND_ACCEPT_CONFIDENCE
         || (staffAlreadyConfirmed && hinted.length > 0 && !result.brand.value);
       if (readBrand) setBrand(readBrand);
-      else setBrand('');
       if (result.productLine) setProductLine(result.productLine);
       setRawOcr(result.rawOcr);
       if (result.sizeLabel.value) setSizeLabel(result.sizeLabel.value);
-      if (result.style.value) setStyle(result.style.value);
+      if (mapped.style) setStyle(mapped.style);
+      setManualOpen(true);
       setConf({
         category: result.category.confidence,
         brand: readBrand ? (confirmed ? Math.max(result.brand.confidence, BRAND_ACCEPT_CONFIDENCE) : result.brand.confidence) : 0,
@@ -322,6 +325,7 @@ export default function FloorPage() {
     setEbayEstimatedSold(false);
     setEbayCount(0);
     setCaptureKey((key) => key + 1);
+    setManualOpen(false);
     setIdNote('Next item. Photo, confirm, print.');
     if (fileRef.current) fileRef.current.value = '';
     if (libraryRef.current) libraryRef.current.value = '';
@@ -374,11 +378,12 @@ export default function FloorPage() {
       return false;
     }
     setSaving(true);
+    const mapped = resolveBrandAndStyle(draft.brand, draft.style);
     const local: BagItem = {
       id: crypto.randomUUID(),
       category: draft.category,
-      brand: draft.brand.trim(),
-      style: draft.style.trim(),
+      brand: mapped.brand,
+      style: mapped.style,
       condition: draft.condition,
       price: draft.suggestedPriceGbp,
       low: draft.lowGbp,
@@ -475,10 +480,11 @@ export default function FloorPage() {
       showToast('Confirm a category and condition first', 'error');
       return;
     }
+    const mapped = resolveBrandAndStyle(brand, style);
     const ok = await saveDraft({
       category,
-      brand: brand.trim(),
-      style: style.trim(),
+      brand: mapped.brand,
+      style: mapped.style,
       condition,
       sizeLabel: sizeLabel.trim(),
       suggestedPriceGbp: advice.suggestedPriceGbp,
@@ -694,7 +700,7 @@ export default function FloorPage() {
             <label className="mt-3 block text-xs font-medium text-stone-500">
               Brand (optional)
               <input
-                className="mt-1 block min-h-11 w-56 rounded-full border border-stone-200 px-3 text-sm text-stone-700"
+                className="mt-1 block min-h-11 w-full max-w-xs rounded-full border border-stone-200 px-3 text-sm text-stone-700"
                 value={brand}
                 onChange={(event) => {
                   setBrand(event.target.value);
@@ -749,11 +755,13 @@ export default function FloorPage() {
           >
             {manualOpen ? 'Hide typed fields' : 'Type it in instead'}
           </button>
-          {manualOpen && (
+          {(manualOpen || photoWasRead || preview) && (
           <>
+          {manualOpen && (
           <div className="mt-4">
           <GuidedCapture key={captureKey} busy={identifying} onPhotos={(shots, options) => void identify(shots, options.clip)} />
           </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
             <label className={`text-sm font-medium ${conf.category != null && conf.category < LOW_CONFIDENCE ? 'text-amber-800' : ''}`}>
               Category {conf.category != null ? `(${Math.round(conf.category * 100)}% confidence)` : ''}

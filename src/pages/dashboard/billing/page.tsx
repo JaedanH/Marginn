@@ -6,6 +6,7 @@ import { useAuth } from '../../../context/AuthContext';
 import { useToast } from '../../../context/ToastContext';
 import { Link } from 'react-router-dom';
 import { supabaseFunctionUrl } from '../../../lib/supabaseFunctions';
+import { isUnlimitedPlan, scansRemaining } from '../../../lib/scansRemaining';
 
 const STRIPE_CANCEL_URL = supabaseFunctionUrl('stripe-cancel');
 
@@ -40,7 +41,8 @@ export default function BillingPage() {
   };
 
   const currentPlan = profile?.plan ?? 'free';
-  const isUnlimited = currentPlan === 'trader' || currentPlan === 'pro';
+  const isUnlimited = isUnlimitedPlan(currentPlan);
+  const remaining = scansRemaining(profile);
   const isPaid = currentPlan !== 'free' && currentPlan !== 'drop_in';
 
   const handleCancelSubscription = async () => {
@@ -76,7 +78,7 @@ export default function BillingPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-8 max-w-2xl">
+      <div className="min-w-0 max-w-2xl space-y-8 overflow-x-hidden">
         <div>
           <h1 className="text-3xl font-bold text-black">Billing</h1>
           <p className="text-gray-500 mt-1">Manage your subscription and payment details</p>
@@ -103,7 +105,7 @@ export default function BillingPage() {
               <span className={`px-3 py-1 text-xs font-semibold rounded-full ${
                 isUnlimited ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-600'
               }`}>
-                {isUnlimited ? 'Unlimited' : `${profile?.scans_limit ?? 0} scans left`}
+                {isUnlimited ? 'Unlimited' : `${remaining} scans left`}
               </span>
             </div>
           </div>
@@ -119,7 +121,7 @@ export default function BillingPage() {
             </div>
             <div>
               <p className="text-3xl font-bold text-emerald-600">
-                {isUnlimited ? '∞' : profile?.scans_limit ?? 0}
+                {isUnlimited ? '∞' : remaining}
               </p>
               <p className="text-sm text-gray-500 mt-1">Scans remaining</p>
             </div>

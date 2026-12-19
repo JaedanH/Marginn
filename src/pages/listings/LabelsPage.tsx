@@ -34,6 +34,13 @@ export default function LabelsPage() {
           <button type="button" className={layout === 'thermal' ? 'btn-primary' : 'btn-secondary'} onClick={() => setLayout('thermal')}>57×32mm</button>
           <button type="button" className={layout === 'a4' ? 'btn-primary' : 'btn-secondary'} onClick={() => setLayout('a4')}>A4 sheet</button>
         </div>
+        {workflow.ready && workflow.listings.length === 0 ? (
+          <div className="rounded-[24px] border border-dashed border-[#a3cbb3] bg-white px-4 py-10 text-center text-sm text-stone-600">
+            No listings to label yet. Price an item or add a draft, then come back to print SKU labels.
+            <Link to="/shop" className="mt-3 block font-semibold text-[#1a3d2b]">Back to the shop</Link>
+          </div>
+        ) : (
+        <>
         <ul className="grid grid-cols-1 gap-2 print:hidden sm:grid-cols-2">
           {workflow.listings.map((listing) => (
             <li key={listing.id}>
@@ -60,6 +67,8 @@ export default function LabelsPage() {
             </article>
           ))}
         </div>
+        </>
+        )}
       </div>
     </CharityShell>
   );

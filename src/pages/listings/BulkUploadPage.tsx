@@ -4,10 +4,14 @@ import { Images } from 'lucide-react';
 import CharityShell from '../charity/CharityShell';
 import { identifyPhotos } from '../../charity/scan/pipeline';
 import type { ScanPhoto } from '../../charity/scan/types';
+import { CATEGORY_LABELS } from '../../charity/pricingGuide';
 import { runBulkQueue, type BulkAnalysis } from '../../listings/bulk';
+import { scannedDraftTitle } from '../../listings/draftTitle';
+import { storeListingPhoto } from '../../listings/photoStore';
 import { listingShellNotice } from '../../listings/parityStore';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
 import { useStaffRole } from '../../listings/useStaffRole';
+import { useAuth } from '../../context/AuthContext';
 
 interface BatchItem {
   id: string;
@@ -18,6 +22,7 @@ interface BatchItem {
 export default function BulkUploadPage() {
   const workflow = useListingWorkflow();
   const staff = useStaffRole();
+  const { user } = useAuth();
   const [items, setItems] = useState<BatchItem[]>([]);
   const [progress, setProgress] = useState<Record<string, { status: string; error?: string; draftId?: string }>>({});
   const [busy, setBusy] = useState(false);
@@ -56,18 +61,30 @@ export default function BulkUploadPage() {
       }),
     ]);
     const brand = draft.brand.value.trim();
-    const fromName = item.files[0]?.name.replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ') || 'Shop item';
-    const title = brand ? `${brand} ${fromName}`.slice(0, 80) : fromName.slice(0, 80);
+    const category = draft.category.value ?? '';
+    const title = scannedDraftTitle({
+      brand,
+      category,
+      productLine: draft.productLine,
+    });
     return {
-      title: title.length >= 2 ? title : 'Shop item',
+      title,
       brand,
       description: draft.note,
       priceGbp: 1,
+      category: category ? CATEGORY_LABELS[category] : '',
     };
   };
 
-  const queueItem = async (analysis: BulkAnalysis) => {
-    const created = await workflow.createDraft({ title: analysis.title, priceGbp: analysis.priceGbp, brand: analysis.brand });
+  const queueItem = async (analysis: BulkAnalysis, files: File[] = []) => {
+    const photoUrls = analysis.photoUrls ?? await Promise.all(files.map((file) => storeListingPhoto(file, user?.id ?? null)));
+    const created = await workflow.createDraft({
+      title: analysis.title,
+      priceGbp: analysis.priceGbp,
+      brand: analysis.brand,
+      photoUrls,
+      category: analysis.category,
+    });
     if (!created.ok) throw new Error(created.error);
     return created.id;
   };
@@ -84,7 +101,8 @@ export default function BulkUploadPage() {
           continue;
         }
         try {
-          const draftId = await queueItem(state.analysis);
+          const source = items.find((item) => item.id === state.id);
+          const draftId = await queueItem(state.analysis, source?.files ?? []);
           setProgress((current) => ({ ...current, [state.id]: { status: 'done', draftId } }));
         } catch (err) {
           setProgress((current) => ({
@@ -99,14 +117,13 @@ export default function BulkUploadPage() {
   };
 
   const queueAnyway = async (item: BatchItem) => {
-    const name = item.files[0]?.name.replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ') || 'Shop item';
     try {
       const draftId = await queueItem({
-        title: name.length >= 2 ? name : 'Shop item',
+        title: scannedDraftTitle({ title: 'Shop item' }),
         brand: '',
         description: 'Queued without a scan read. Set the price in QC. The £1 figure is a placeholder, not a sold price.',
         priceGbp: 1,
-      });
+      }, item.files);
       setProgress((current) => ({ ...current, [item.id]: { status: 'done', draftId } }));
     } catch (err) {
       setProgress((current) => ({

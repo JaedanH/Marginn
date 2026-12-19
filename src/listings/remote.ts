@@ -105,27 +105,39 @@ function strategyFromRow(row: Record<string, unknown>): SellingStrategy | null {
   };
 }
 
+const builtinSaves = new Map<string, Promise<SellingStrategy[]>>();
+
 async function ensureRemoteBuiltins(organisationId: string, strategies: SellingStrategy[]): Promise<SellingStrategy[]> {
   const present = new Set(strategies.filter((row) => row.builtin).map((row) => row.kind));
   const missing = builtinStrategies(organisationId).filter((row) => !present.has(row.kind));
   if (missing.length === 0) return strategies;
-  const { error } = await supabase.from('charity_selling_strategies').insert(missing.map((row) => ({
-    organisation_id: organisationId,
-    name: row.name,
-    kind: row.kind,
-    reprice_every_days: row.repriceEveryDays,
-    relist_every_days: row.relistEveryDays,
-    price_step_pct: row.priceStepPct,
-    notes: row.notes,
-    builtin: true,
-  })));
-  if (error) {
-    const existing = await loadStrategies(organisationId);
-    const present = new Set(existing.filter((row) => row.builtin).map((row) => row.kind));
-    if (missing.every((row) => present.has(row.kind))) return existing;
-    throw error;
+  const pending = builtinSaves.get(organisationId);
+  if (pending) return pending;
+  const save = (async () => {
+    const { error } = await supabase.from('charity_selling_strategies').insert(missing.map((row) => ({
+      organisation_id: organisationId,
+      name: row.name,
+      kind: row.kind,
+      reprice_every_days: row.repriceEveryDays,
+      relist_every_days: row.relistEveryDays,
+      price_step_pct: row.priceStepPct,
+      notes: row.notes,
+      builtin: true,
+    })));
+    if (error) {
+      const existing = await loadStrategies(organisationId);
+      const have = new Set(existing.filter((row) => row.builtin).map((row) => row.kind));
+      if (missing.every((row) => have.has(row.kind))) return existing;
+      throw error;
+    }
+    return loadStrategies(organisationId);
+  })();
+  builtinSaves.set(organisationId, save);
+  try {
+    return await save;
+  } finally {
+    builtinSaves.delete(organisationId);
   }
-  return loadStrategies(organisationId);
 }
 
 async function loadStrategies(organisationId: string): Promise<SellingStrategy[]> {
