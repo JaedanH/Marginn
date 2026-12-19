@@ -998,6 +998,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     let secondPass = false;
     const brandNeedsConfirm = merged.source === "model";
     let brandConfirmed = merged.source === "ocr" || merged.source === "logo";
+    let secondPassDisagreed = false;
     const runSecondPass = async () => {
       if (!brandNeedsConfirm && !needsSecondPass({
         brand: merged.brand,
@@ -1036,6 +1037,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         const firstBrand = String(modelRaw.brand_name ?? "").trim().toLowerCase();
         const disagreed = Boolean(retryBrand) && retryBrand !== "unknown" && retryBrand !== firstBrand;
         if (brandNeedsConfirm && disagreed) {
+          secondPassDisagreed = true;
           merged = { brand: "", confidence: 0, source: "none" };
           ai.brand_name = "Unknown";
         } else if (brandNeedsConfirm) {
@@ -1109,7 +1111,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     const finish = async () => {
       if (brandNeedsConfirm) await runSecondPass();
       else void runSecondPass();
-      if (brandNeedsConfirm && !merged.brand && readConfidence(modelRaw.brand_confidence) >= 0.85) {
+      if (brandNeedsConfirm && !secondPassDisagreed && !merged.brand && readConfidence(modelRaw.brand_confidence) >= 0.85) {
         merged = {
           brand: String(modelRaw.brand_name ?? ""),
           confidence: readConfidence(modelRaw.brand_confidence),
