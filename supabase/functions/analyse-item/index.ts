@@ -33,6 +33,7 @@ import {
 } from "./_shared/ebayCompsTrust.ts";
 import { buildPricingSearch, readConfidence, type PricingSearch } from "../_shared/brandSearchQuery.ts";
 import { deriveMarketPrices, extractPlatformMarketData, type MarketListing, type PlatformMarketResult } from "./_shared/marketVisionScrape.ts";
+import { readItemWhitelist } from "../_shared/itemWhitelistRead.ts";
 import {
   collectComparableDiscards,
   findBestComparables,
@@ -1201,6 +1202,11 @@ async function finishScanAfterVision(args: FinishScanArgs): Promise<Record<strin
     comparables: comparablesResult,
     comparables_average_price: comparablesResult?.average_price ?? null,
     comparables_overall_confidence: comparablesResult?.overall_confidence ?? null,
+    whitelist_stats: await readItemWhitelist(
+      supabase,
+      brandName,
+      String(aiResult.item_type ?? ""),
+    ),
   };
 }
 
@@ -1627,6 +1633,11 @@ async function deliverFingerprintCachedScan(args: {
     pipeline_issue_category: pipeline_report.issue_category,
     fingerprint_from_cache: true,
     identification_from_cache: true,
+    whitelist_stats: await readItemWhitelist(
+      supabase,
+      brandName,
+      String(aiResult.item_type ?? ""),
+    ),
   };
 
   if (streamWanted) {

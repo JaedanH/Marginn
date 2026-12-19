@@ -80,7 +80,7 @@ function logScrapingBeeAuthFailure(context: string, status: number, body: string
   );
 }
 
-/** ScrapingBee HTML fetch — shared by market vision and whitelist builders. */
+/** ScrapingBee HTML fetch for Vinted/Depop market vision. The whitelist builder does not use this. */
 export async function scrapePageHtml(targetUrl: string): Promise<string> {
   const key = scrapingBeeKey();
   if (!key) {
