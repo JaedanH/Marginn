@@ -70,6 +70,13 @@ export function normaliseCondition(raw: unknown): string {
   return CONDITION_GRADES.has(grade) ? grade : "GOOD";
 }
 
+/** Live scans_item_type_bucket_check allows only HIGH, MED, LOW. Same mapping as classic. */
+export function normaliseItemBucket(raw: unknown): "HIGH" | "MED" | "LOW" {
+  const bucket = String(raw ?? "MED").trim().toUpperCase();
+  if (bucket === "HIGH" || bucket === "MED" || bucket === "LOW") return bucket;
+  return "MED";
+}
+
 export function queryTokens(query: string): string[] {
   return query
     .toLowerCase()
@@ -179,11 +186,20 @@ export function buildFastSearchQuery(input: {
 }): string {
   const brand = detectedBrand(input.brand);
   const parts: string[] = [];
-  if (brand) pushUnique(parts, brand);
-  pushUnique(parts, input.productLine);
-  pushUnique(parts, input.itemType);
-  pushUnique(parts, input.colour);
-  for (const token of materialTokens(input.material)) pushUnique(parts, token);
+  if (brand) {
+    pushUnique(parts, brand);
+    pushUnique(parts, input.productLine);
+    pushUnique(parts, input.itemType);
+    pushUnique(parts, input.colour);
+  } else {
+    pushUnique(parts, input.colour);
+    pushUnique(parts, input.productLine);
+    for (const token of materialTokens(input.material)) pushUnique(parts, token);
+    pushUnique(parts, input.itemType);
+  }
+  if (brand) {
+    for (const token of materialTokens(input.material)) pushUnique(parts, token);
+  }
 
   let query = parts.join(" ").trim();
   const model = (input.modelQuery ?? "").trim();
@@ -200,6 +216,7 @@ export function buildFastSearchQuery(input: {
   if (input.productLine && !query.toLowerCase().includes(input.productLine.trim().toLowerCase())) {
     query = `${brand} ${input.productLine} ${query}`.trim();
   }
+  query = query.replace(/\bunknown\b/gi, " ");
   if (isWeakSearchQuery(query)) {
     query = [brand, input.productLine, input.itemType || "clothing"].filter(Boolean).join(" ");
   }

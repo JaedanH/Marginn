@@ -46,7 +46,7 @@ import {
   whitelistPriceBand,
   type WhitelistRow,
 } from "./pricingMath.ts";
-import { buildFastSearchQuery, itemTypeFromText, needsSecondPass, normaliseCondition } from "./query.ts";
+import { buildFastSearchQuery, itemTypeFromText, needsSecondPass, normaliseCondition, normaliseItemBucket } from "./query.ts";
 import { scanQuotaBlock } from "./quota.ts";
 import { bearerToken, prewarmJwks, verifyJwtLocally } from "./jwtLocal.ts";
 import { downscaleScanImage } from "./imagePrep.ts";
@@ -289,6 +289,7 @@ async function googleOcrCues(image: ValidatedScanImage): Promise<{
         features: [
           { type: "TEXT_DETECTION", maxResults: 1 },
           { type: "LOGO_DETECTION", maxResults: 5 },
+          { type: "LABEL_DETECTION", maxResults: 8 },
         ],
       }],
     }),
@@ -299,6 +300,7 @@ async function googleOcrCues(image: ValidatedScanImage): Promise<{
       fullTextAnnotation?: { text?: string };
       textAnnotations?: Array<{ description?: string }>;
       logoAnnotations?: Array<{ description?: string; score?: number }>;
+      labelAnnotations?: Array<{ description?: string; score?: number }>;
     }>;
   };
   const first = json.responses?.[0];
@@ -306,8 +308,9 @@ async function googleOcrCues(image: ValidatedScanImage): Promise<{
   const logos = first?.logoAnnotations ?? [];
   const logo = logos[0];
   const logoText = logos.map((entry) => String(entry.description ?? "")).filter(Boolean).join(" ");
+  const labels = (first?.labelAnnotations ?? []).map((entry) => String(entry.description ?? "")).filter(Boolean).join(" ");
   return {
-    text: [text, logoText].filter(Boolean).join("\n"),
+    text: [text, logoText, labels].filter(Boolean).join("\n"),
     logoBrand: String(logo?.description ?? ""),
     logoConfidence: typeof logo?.score === "number" ? logo.score : 0,
   };
@@ -318,19 +321,65 @@ async function identifyWithFallback(
 ): Promise<{ ai: Record<string, unknown>; fallback: boolean }> {
   try {
     const small = await Promise.all(images.map((image) => downscaleScanImage(image, IDENTIFY_LONG_EDGE)));
-    const ai = await callIdentifyModel(small, testScannerModel(), IDENTIFY_TIMEOUT_MS, "");
+    const ai = await identifyOnce(small, IDENTIFY_TIMEOUT_MS);
     return { ai, fallback: false };
   } catch (firstErr) {
     console.warn("identify first attempt:", firstErr instanceof Error ? firstErr.message : "unknown");
     try {
       const smaller = await Promise.all(images.map((image) => downscaleScanImage(image, RETRY_LONG_EDGE)));
-      const ai = await callIdentifyModel(smaller, testScannerModel(), IDENTIFY_RETRY_TIMEOUT_MS, "");
+      const ai = await identifyOnce(smaller, IDENTIFY_RETRY_TIMEOUT_MS);
       return { ai, fallback: true };
     } catch (retryErr) {
       console.warn("identify retry:", retryErr instanceof Error ? retryErr.message : "unknown");
       return { ai: partialIdentification(), fallback: true };
     }
   }
+}
+
+async function identifyOnce(images: ValidatedScanImage[], timeoutMs: number): Promise<Record<string, unknown>> {
+  const geminiKey = env("GEMINI_API_KEY");
+  if (env("TEST_SCANNER_PROVIDER").toLowerCase() === "gemini" && geminiKey) {
+    return callGeminiIdentify(images, timeoutMs, geminiKey);
+  }
+  return callIdentifyModel(images, testScannerModel(), timeoutMs, "");
+}
+
+async function callGeminiIdentify(
+  images: ValidatedScanImage[],
+  timeoutMs: number,
+  key: string,
+): Promise<Record<string, unknown>> {
+  const model = env("TEST_SCANNER_GEMINI_MODEL") || "gemini-3.5-flash-lite";
+  const image = images[0]!;
+  const started = Date.now();
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      method: "POST",
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        contents: [{
+          role: "user",
+          parts: [
+            { inline_data: { mime_type: image.mimeType, data: image.cleanBase64 } },
+            { text: IDENTIFY_PROMPT },
+          ],
+        }],
+        generationConfig: {
+          maxOutputTokens: 200,
+          responseMimeType: "application/json",
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      }),
+    },
+  );
+  identifyTtftMs = Date.now() - started;
+  if (!res.ok) throw new Error(`gemini ${res.status}`);
+  const json = await res.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+  const text = json.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
+  if (!text) throw new Error("gemini empty");
+  return parseIdentifyJson(text);
 }
 
 async function callIdentifyModel(
@@ -358,9 +407,10 @@ async function callIdentifyModel(
     },
     body: JSON.stringify({
       model,
-      max_tokens: 450,
+      max_tokens: 200,
+      stream: true,
       system: [{ type: "text", text: IDENTIFY_PROMPT, cache_control: { type: "ephemeral" } }],
-      ...(thinkingForModel(model) ? { thinking: thinkingForModel(model) } : {}),
+      thinking: thinkingForModel(model) ?? { type: "disabled" },
       output_config: {
         effort: "low",
         format: { type: "json_schema", schema: IDENTIFY_SCHEMA },
@@ -372,11 +422,62 @@ async function callIdentifyModel(
     const detail = await res.text();
     throw new Error(`identify ${model} ${res.status} ${detail.slice(0, 180)}`);
   }
-  const payload = await res.json();
-  const text = readModelText(payload);
-  if (!text) throw new Error("identify empty");
-  return parseIdentifyJson(text);
+  const streamed = await readIdentifyStream(res, timeoutMs);
+  identifyTtftMs = streamed.ttftMs;
+  if (!streamed.text) throw new Error("identify empty");
+  return parseIdentifyJson(streamed.text);
 }
+
+let identifyTtftMs = 0;
+
+function partialJsonField(buffer: string, key: string): string {
+  const match = buffer.match(new RegExp(`"${key}"\\s*:\\s*"([^"]*)"`));
+  return match?.[1]?.trim() ?? "";
+}
+
+async function readIdentifyStream(
+  res: Response,
+  timeoutMs: number,
+): Promise<{ text: string; ttftMs: number }> {
+  if (!res.body) return { text: "", ttftMs: 0 };
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const started = Date.now();
+  let ttftMs = 0;
+  let raw = "";
+  let text = "";
+  const deadline = started + timeoutMs;
+  while (Date.now() < deadline) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    raw += decoder.decode(value, { stream: true });
+    const lines = raw.split("\n");
+    raw = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === "[DONE]") continue;
+      try {
+        const event = JSON.parse(data) as { type?: string; delta?: { type?: string; text?: string } };
+        const piece = event.delta?.text ?? "";
+        if (piece) {
+          if (!ttftMs) ttftMs = Date.now() - started;
+          text += piece;
+          const brand = partialJsonField(text, "brand_name");
+          const itemType = partialJsonField(text, "item_type");
+          if (brand && itemType && brand.toLowerCase() !== "unknown") {
+            earlyPriceHint = { brand, itemType };
+          }
+        }
+      } catch {
+        /* partial SSE line */
+      }
+    }
+  }
+  return { text, ttftMs };
+}
+
+let earlyPriceHint: { brand: string; itemType: string } | null = null;
 
 async function ebayAppToken(): Promise<string | null> {
   if (ebayToken && Date.now() < ebayToken.expiresAtMs - 60_000) return ebayToken.value;
@@ -586,11 +687,24 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         colour: "",
         material: "",
       });
+      console.log(JSON.stringify({
+        scanner: SCANNER_ID,
+        event: "ocr_brand",
+        brand,
+        item_type: itemType,
+        at_ms: Date.now() - started,
+      }));
       speculative = {
         brand,
         query,
         lookup: lookupPrices(query, brand, itemType) as Promise<PriceLookup>,
       };
+      console.log(JSON.stringify({
+        scanner: SCANNER_ID,
+        event: "price_fetch_start",
+        source: "ocr",
+        at_ms: Date.now() - started,
+      }));
     }).catch(() => undefined);
     const identifyStarted = Date.now();
     const identifyPromise = identifyWithFallback(prepared);
@@ -668,6 +782,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       brand_name: merged.brand || "Unknown",
       brand_confidence: merged.confidence,
       condition_grade: normaliseCondition(modelRaw.condition_grade),
+      item_type_bucket: normaliseItemBucket(modelRaw.item_type_bucket),
       colour: String(modelRaw.colour ?? ""),
       item_type: String(modelRaw.item_type ?? ""),
       product_line: String(modelRaw.product_line ?? ""),
@@ -788,7 +903,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         speculativeHit &&
         brandName !== "Unknown" &&
         speculativeHit.brand.toLowerCase() === brandName.toLowerCase() &&
-        (!itemNoun || speculativeHit.query.toLowerCase().includes(itemNoun)),
+        true,
       );
       let [brandRow, browse, whitelist] = canReuse && speculativeHit
         ? await speculativeHit.lookup
@@ -907,6 +1022,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           identify: identifyMs,
           price: Date.now() - priceStarted,
           time_to_identification: identifyMsMeasured + authMs,
+          time_to_first_token: identifyTtftMs,
           time_to_price: Date.now() - started,
           total: Date.now() - started,
         },
@@ -1009,7 +1125,7 @@ async function persistScan(args: {
     user_id: args.userId,
     brand_name: args.brandName,
     brand_confidence: Math.round(Math.min(1, Math.max(0, Number(args.ai.brand_confidence ?? 0) || 0)) * 1000) / 1000,
-    item_type_bucket: String(args.ai.item_type_bucket ?? "MED"),
+    item_type_bucket: normaliseItemBucket(args.ai.item_type_bucket),
     condition_grade: args.condition,
     trend_score: Math.round(Math.min(15, Math.max(0, Number(args.ai.trend_score ?? 5) || 5))),
     flip_score: args.full.flip_score,
@@ -1076,12 +1192,25 @@ async function lookupPrices(query: string, brand: string, itemType: string) {
     withTimeout(searchEbayBrowse(query, brand && brand !== "Unknown" ? brand : "", itemType), EBAY_TIMEOUT_MS + 200, "ebay")
       .catch(() => ({ listings: [] as Listing[], total: 0, prices: [] as number[] })),
     admin && brand && brand !== "Unknown"
-      ? admin.from("item_whitelist")
-        .select("brand, item_type, listing_title, price, platform, image_url, listing_url")
-        .ilike("brand", brand)
-        .limit(80)
+      ? cachedWhitelist(admin, brand)
       : Promise.resolve({ data: [] as WhitelistRow[] }),
   ]);
+}
+
+const whitelistMemory = new Map<string, { rows: WhitelistRow[]; at: number }>();
+
+async function cachedWhitelist(admin: SupabaseClient, brand: string) {
+  const key = brand.trim().toLowerCase();
+  const hit = whitelistMemory.get(key);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return { data: hit.rows };
+  const result = await admin.from("item_whitelist")
+    .select("brand, item_type, listing_title, price, platform, image_url, listing_url")
+    .ilike("brand", brand)
+    .limit(80);
+  if (!result.error && Array.isArray(result.data)) {
+    whitelistMemory.set(key, { rows: result.data as WhitelistRow[], at: Date.now() });
+  }
+  return result;
 }
 
 void prewarmJwks(env("SUPABASE_URL"));

@@ -5,7 +5,7 @@ import path from "node:path";
 import { brandFromOcrText, canonicalBrand, mergeBrandEvidence } from "../supabase/functions/test-scanner-1/brandNormalise.ts";
 import { averageHashFromGray8x8, hammingDistanceHex, normalisePhash } from "../supabase/functions/test-scanner-1/phash.ts";
 import { relevantBrowsePrices, resolveFastResale, whitelistPriceBand } from "../supabase/functions/test-scanner-1/pricingMath.ts";
-import { buildFastSearchQuery, isWeakSearchQuery, itemTypeFromText, needsSecondPass } from "../supabase/functions/test-scanner-1/query.ts";
+import { buildFastSearchQuery, isWeakSearchQuery, itemTypeFromText, needsSecondPass, normaliseItemBucket } from "../supabase/functions/test-scanner-1/query.ts";
 import { scanQuotaBlock } from "../supabase/functions/test-scanner-1/quota.ts";
 import { averageHashFromRgba } from "../src/lib/perceptualHash.ts";
 
@@ -77,6 +77,28 @@ describe("fast scanner query", () => {
       searchQuery: "Barbour wax jacket",
       ocrBrand: "Barbour",
     }), false);
+  });
+
+  test("maps item_type_bucket onto the live HIGH MED LOW check", () => {
+    equal(normaliseItemBucket("jacket"), "MED");
+    equal(normaliseItemBucket("high"), "HIGH");
+    equal(normaliseItemBucket("LOW"), "LOW");
+    equal(normaliseItemBucket(""), "MED");
+  });
+
+  test("unbranded queries never start with Unknown", () => {
+    const query = buildFastSearchQuery({
+      brand: "Unknown",
+      brandTrusted: false,
+      productLine: "",
+      itemType: "trousers",
+      colour: "Black",
+      material: "",
+      modelQuery: "Unknown trousers Black high waisted tapered",
+    });
+    ok(!query.toLowerCase().includes("unknown"));
+    ok(query.toLowerCase().includes("black"));
+    ok(query.toLowerCase().includes("trousers"));
   });
 
   test("guesses a resale item type from OCR text", () => {
