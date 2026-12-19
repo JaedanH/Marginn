@@ -4,7 +4,7 @@ import { Copy, Download, Store } from 'lucide-react';
 import CharityShell from '../charity/CharityShell';
 import { assistedClipboard, assistedCsv, partnerApiLabel } from '../../listings/assisted';
 import { channelAccess, MARKETPLACE_LABEL, MARKETPLACES, type MarketplaceId } from '../../listings/workflow';
-import { parityNotice } from '../../listings/parityStore';
+import { listingShellNotice } from '../../listings/parityStore';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
 import { useStaffRole } from '../../listings/useStaffRole';
 
@@ -20,8 +20,8 @@ export default function ChannelsPage() {
   const listing = workflow.listings.find((row) => row.id === listingId) ?? workflow.listings[0];
 
   const banner = useMemo(
-    () => (workflow.source === 'remote' ? workflow.notice : `${workflow.notice ?? ''} ${parityNotice('practice')}`.trim()),
-    [workflow.notice, workflow.source],
+    () => listingShellNotice(workflow),
+    [workflow],
   );
 
   const copy = async () => {

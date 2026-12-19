@@ -31,7 +31,18 @@ export function parityNotice(mode: 'practice' | 'missing'): string {
   if (mode === 'missing') {
     return `Channel connections, repricing history, roles, and Gift Aid are not in this database yet. Apply migration ${LISTING_PARITY_MIGRATION}. Until then this page keeps practice data on this browser.`;
   }
-  return `Practice data on this browser. Apply migration ${LISTING_PARITY_MIGRATION} after you sign in to store channels, repricing, roles, and Gift Aid on the shop. Nothing was written to the live database from this screen.`;
+  return 'Practice data on this browser. Sign in to store channels, repricing, roles, and Gift Aid on the shop. Nothing was written to the live database from this screen.';
+}
+
+/** Banner for listing pages. The migration filenames appear only when those tables are missing. */
+export function listingShellNotice(input: {
+  source: 'local' | 'remote';
+  notice: string | null;
+  tablesMissing: boolean;
+}): string | null {
+  if (input.source === 'remote') return input.notice;
+  const text = `${input.notice ?? ''} ${parityNotice(input.tablesMissing ? 'missing' : 'practice')}`.trim();
+  return text.length > 0 ? text : null;
 }
 
 function readJson<T>(key: string, fallback: T): T {

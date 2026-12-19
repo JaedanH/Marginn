@@ -24,9 +24,11 @@ export function useCharityWorkspace() {
   const [shops, setShops] = useState<CharityShop[]>([]);
   const [memberships, setMemberships] = useState<CharityMembership[]>([]);
   const [activeShopId, setActiveShopIdState] = useState<string | null>(null);
+  const [schemaUnavailable, setSchemaUnavailable] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!user) {
+      setSchemaUnavailable(false);
       setMode('practice');
       setNotice(
         'Practice session on this browser. Sign in and set up a shop to save priced items. Nothing here is written to a charity.',
@@ -43,6 +45,7 @@ export function useCharityWorkspace() {
       const rows = await loadMyMemberships();
       const mine = rows.filter((row) => row.user_id === user.id);
       if (mine.length === 0) {
+        setSchemaUnavailable(false);
         setMode('setup');
         setNotice('This account is not on a shop yet. Set the charity up, or accept an invite sent to this email.');
         setOrganisation(null);
@@ -64,16 +67,19 @@ export function useCharityWorkspace() {
       const stored = localStorage.getItem(SHOP_KEY);
       const allowed = shopRows.some((shop) => shop.id === stored);
       setActiveShopIdState(allowed ? stored : (shopRows[0]?.id ?? null));
+      setSchemaUnavailable(false);
       setMode('remote');
       setNotice(null);
     } catch (err) {
       const asObj = err as { code?: string; message?: string };
       if (schemaMissing(asObj)) {
+        setSchemaUnavailable(true);
         setMode('offline');
         setNotice(
           'You are signed in, but the charity shop tables are not in this database yet. Apply migration 20261205150000_charity_shop_accounts.sql. Until then this session stays on this browser and is labelled as practice data.',
         );
       } else {
+        setSchemaUnavailable(false);
         setMode('offline');
         setNotice(`${errorText(err)} Pricing can continue on this browser only.`);
       }
@@ -106,6 +112,7 @@ export function useCharityWorkspace() {
   return {
     mode,
     notice,
+    schemaUnavailable,
     organisation,
     shops,
     memberships,
