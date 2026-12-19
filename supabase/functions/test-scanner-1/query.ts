@@ -102,20 +102,20 @@ export function normaliseItemBucket(raw: unknown): "HIGH" | "MED" | "LOW" {
 const HIGH_BUCKET_TYPES = new Set(["jacket", "coat", "casserole dish", "trainers", "boots", "bag"]);
 const LOW_BUCKET_BRANDS = new Set(["primark", "george", "asda", "pepco", "matalan"]);
 
-/** HIGH / MED / LOW from brand tier and item type, so the bucket is not always MED. */
+/** Use the model bucket when it is valid. Compute a fallback only when it is missing or invalid. */
 export function computeItemBucket(input: {
   brand: string;
   itemType: string;
   brandTier?: string | null;
   modelBucket?: unknown;
 }): "HIGH" | "MED" | "LOW" {
-  const model = normaliseItemBucket(input.modelBucket);
-  if (model !== "MED") return model;
+  const raw = String(input.modelBucket ?? "").trim().toUpperCase();
+  if (raw === "HIGH" || raw === "MED" || raw === "LOW") return raw;
   const brand = input.brand.trim().toLowerCase();
   const tier = String(input.brandTier ?? "").trim().toUpperCase();
   const type = input.itemType.trim().toLowerCase();
   if (!brand || brand === "unknown" || LOW_BUCKET_BRANDS.has(brand) || tier === "D") return "LOW";
-  if (tier === "A" || tier === "B" || HIGH_BUCKET_TYPES.has(type)) return "HIGH";
+  if (tier === "A" || tier === "B" || HIGH_BUCKET_TYPES.has(type) || brand === "barbour") return "HIGH";
   return "MED";
 }
 
@@ -161,12 +161,11 @@ export function primaryItemType(raw: string): string {
     return specific;
   }
   const hits = TYPE_PRIORITY.filter((type) => new RegExp(`\\b${type}\\b`).test(text));
-  if (hits.length === 0) return raw.trim();
+  if (hits.length <= 1) return raw.trim();
   if (hits.includes("jacket")) return "jacket";
   if (hits.includes("blazer")) return "blazer";
   if (hits.includes("casserole")) return "casserole dish";
-  if (hits.includes("bottle")) return "bottle";
-  return hits[0] ?? raw.trim();
+  return raw.trim();
 }
 
 /** Stanley and similar flasks are bottles even if the model says drill. */

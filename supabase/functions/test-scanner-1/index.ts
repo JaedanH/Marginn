@@ -50,6 +50,7 @@ import {
 import { buildFastSearchQuery, computeItemBucket, correctItemType, itemTypeFromText, needsSecondPass, normaliseCondition, normaliseItemBucket, stripPlaceholderQuery } from "./query.ts";
 import { scanQuotaBlock } from "./quota.ts";
 import { thinkingCannotBeDisabled, thinkingParamForModel } from "./thinkingPolicy.ts";
+import { buildIdentifyRequest } from "./identifyRequest.ts";
 import { bearerToken, prewarmJwks, verifyJwtLocally } from "./jwtLocal.ts";
 import { downscaleScanImage } from "./imagePrep.ts";
 
@@ -74,7 +75,7 @@ function testScannerHedgeModel(): string {
 }
 const IDENTIFY_TIMEOUT_MS = 2200;
 const IDENTIFY_RETRY_TIMEOUT_MS = 1800;
-const SECOND_PASS_TIMEOUT_MS = 900;
+const SECOND_PASS_TIMEOUT_MS = 1500;
 const SERVER_MAX_LONG_EDGE = 768;
 const IDENTIFY_LONG_EDGE = 512;
 const RETRY_LONG_EDGE = 512;
@@ -252,18 +253,7 @@ async function callIdentifyModelOmittingThinking(
       "anthropic-version": "2026-10-21",
       "content-type": "application/json",
     },
-    body: JSON.stringify({
-      model,
-      max_tokens: 120,
-      system: IDENTIFY_PROMPT,
-      tools: [{
-        name: "identify_item",
-        description: "Return the item identification.",
-        input_schema: IDENTIFY_SCHEMA,
-      }],
-      tool_choice: { type: "tool", name: "identify_item" },
-      messages: [{ role: "user", content }],
-    }),
+    body: JSON.stringify(buildIdentifyRequest({ model, content, stream: false })),
   });
   if (!res.ok) {
     const detail = await res.text();
@@ -508,19 +498,7 @@ async function callIdentifyModel(
       "anthropic-version": "2026-10-21",
       "content-type": "application/json",
     },
-    body: JSON.stringify(withThinking({
-      model,
-      max_tokens: 120,
-      stream: true,
-      system: [{ type: "text", text: IDENTIFY_PROMPT, cache_control: { type: "ephemeral" } }],
-      tools: [{
-        name: "identify_item",
-        description: "Return the item identification.",
-        input_schema: IDENTIFY_SCHEMA,
-      }],
-      tool_choice: { type: "tool", name: "identify_item" },
-      messages: [{ role: "user", content }],
-    }, model)),
+    body: JSON.stringify(buildIdentifyRequest({ model, content, stream: true })),
   });
   if (!res.ok) {
     const detail = await res.text();
@@ -577,18 +555,7 @@ async function callIdentifyModelFinal(
       "anthropic-version": "2026-10-21",
       "content-type": "application/json",
     },
-    body: JSON.stringify(withThinking({
-      model,
-      max_tokens: 120,
-      system: IDENTIFY_PROMPT,
-      tools: [{
-        name: "identify_item",
-        description: "Return the item identification.",
-        input_schema: IDENTIFY_SCHEMA,
-      }],
-      tool_choice: { type: "tool", name: "identify_item" },
-      messages: [{ role: "user", content }],
-    }, model)),
+    body: JSON.stringify(buildIdentifyRequest({ model, content, stream: false })),
   });
   if (!res.ok) {
     const detail = await res.text();
@@ -624,13 +591,7 @@ async function callIdentifyModelJson(
       "anthropic-version": "2026-10-21",
       "content-type": "application/json",
     },
-    body: JSON.stringify(withThinking({
-      model,
-      max_tokens: 120,
-      system: IDENTIFY_PROMPT,
-      output_config: { format: { type: "json_schema", schema: IDENTIFY_SCHEMA } },
-      messages: [{ role: "user", content }],
-    }, model)),
+    body: JSON.stringify(buildIdentifyRequest({ model, content, stream: false })),
   });
   if (!res.ok) {
     const detail = await res.text();
@@ -1048,7 +1009,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         const retry = await callIdentifyModel(
           prepared,
           testScannerSecondPassModel(),
-          Math.max(SECOND_PASS_TIMEOUT_MS, 1800),
+          SECOND_PASS_TIMEOUT_MS,
           ocr.text.trim(),
         );
         secondPass = true;
@@ -1073,10 +1034,18 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         };
         const retryBrand = String(retry.brand_name ?? "").trim().toLowerCase();
         const firstBrand = String(modelRaw.brand_name ?? "").trim().toLowerCase();
-        if (brandNeedsConfirm && retryBrand && retryBrand === firstBrand) brandConfirmed = true;
-        else if (brandNeedsConfirm) {
+        const disagreed = Boolean(retryBrand) && retryBrand !== "unknown" && retryBrand !== firstBrand;
+        if (brandNeedsConfirm && disagreed) {
           merged = { brand: "", confidence: 0, source: "none" };
           ai.brand_name = "Unknown";
+        } else if (brandNeedsConfirm) {
+          brandConfirmed = true;
+          merged = {
+            brand: merged.brand || String(modelRaw.brand_name ?? ""),
+            confidence: merged.confidence || readConfidence(modelRaw.brand_confidence),
+            source: "model",
+          };
+          ai.brand_name = merged.brand || "Unknown";
         }
         brandTrusted = Boolean(merged.brand) && !["unknown", "unbranded", "none"].includes(merged.brand.toLowerCase());
         searchQuery = buildFastSearchQuery({
@@ -1138,13 +1107,14 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     };
 
     const finish = async () => {
-      if (brandNeedsConfirm) {
-        await runSecondPass();
-        if (!brandConfirmed) {
-          merged = { brand: "", confidence: 0, source: "none" };
-        }
-      } else {
-        void runSecondPass();
+      if (brandNeedsConfirm) await runSecondPass();
+      else void runSecondPass();
+      if (brandNeedsConfirm && !merged.brand && readConfidence(modelRaw.brand_confidence) >= 0.85) {
+        merged = {
+          brand: String(modelRaw.brand_name ?? ""),
+          confidence: readConfidence(modelRaw.brand_confidence),
+          source: "model",
+        };
       }
       if (!merged.brand) {
         ai.brand_name = "Unknown";

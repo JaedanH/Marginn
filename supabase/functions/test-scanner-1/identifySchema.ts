@@ -21,13 +21,12 @@ export const IDENTIFY_SCHEMA = {
   },
 } as const;
 
-/** Minimum identify prompt. Brand only when the label or logo shows it. */
+/** Minimum identify prompt. item_type is free text, including tools and kitchenware. */
 export const IDENTIFY_PROMPT = `UK resale photo ID. Read the label and logo.
 brand_name is only a brand you can see. Otherwise Unknown and brand_confidence below 0.4.
-item_type is one specific name: polo shirt, blazer dress, dress, top, t-shirt, shirt, jumper, hoodie, jacket, coat, jeans, trousers, skirt, trainers, boots, bag, casserole dish, bottle, mug, plate.
-A Stanley flask is a bottle, not a drill.
+item_type is the specific item, such as polo shirt, jacket, drill, casserole dish, bottle, or handbag.
 product_line is the model or line if visible, else empty.
-item_type_bucket must be HIGH, MED, or LOW. HIGH for premium outerwear and heritage brands, LOW for value high-street, otherwise MED.`;
+item_type_bucket must be one of: HIGH, MED, LOW. Never put the item type in item_type_bucket.`;
 
 /** Earlier longer prompt, kept so an offline bench can compare identify latency. */
 export const IDENTIFY_PROMPT_V2 = `Identify the item in the photo for a UK resale price search.

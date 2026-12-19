@@ -9,6 +9,7 @@ import { IDENTIFY_PROMPT } from "../supabase/functions/test-scanner-1/identifySc
 import { createIdentifySseParser, parseIdentifyPayload, readIdentifyStream } from "../supabase/functions/test-scanner-1/identifyStream.ts";
 import { buildFastSearchQuery, computeItemBucket, correctItemType, isWeakSearchQuery, itemTypeFromText, needsSecondPass, normaliseItemBucket, primaryItemType, stripPlaceholderQuery } from "../supabase/functions/test-scanner-1/query.ts";
 import { thinkingCannotBeDisabled, thinkingParamForModel } from "../supabase/functions/test-scanner-1/thinkingPolicy.ts";
+import { buildIdentifyRequest } from "../supabase/functions/test-scanner-1/identifyRequest.ts";
 import { quotaPlanKind, scanQuotaBlock } from "../supabase/functions/test-scanner-1/quota.ts";
 import { averageHashFromRgba } from "../src/lib/perceptualHash.ts";
 
@@ -88,14 +89,14 @@ describe("fast scanner query", () => {
     equal(normaliseItemBucket("LOW"), "LOW");
     equal(normaliseItemBucket(""), "MED");
     equal(normaliseItemBucket("MED"), "MED");
-    equal(computeItemBucket({ brand: "Primark", itemType: "t-shirt", brandTier: "D", modelBucket: "MED" }), "LOW");
-    equal(computeItemBucket({ brand: "Barbour", itemType: "jacket", brandTier: "B", modelBucket: "MED" }), "HIGH");
+    equal(computeItemBucket({ brand: "Barbour", itemType: "jacket", brandTier: "B", modelBucket: "" }), "HIGH");
+    equal(computeItemBucket({ brand: "Unknown", itemType: "t-shirt", brandTier: "", modelBucket: "jacket" }), "LOW");
     equal(computeItemBucket({ brand: "Zara", itemType: "dress", brandTier: "C", modelBucket: "MED" }), "MED");
     equal(correctItemType("drill", "Stanley", "STANLEY bottle"), "bottle");
   });
 
   test("tells the model that item_type_bucket is HIGH, MED or LOW", () => {
-    ok(IDENTIFY_PROMPT.includes("item_type_bucket must be HIGH, MED, or LOW"));
+    ok(IDENTIFY_PROMPT.includes("item_type_bucket must be one of: HIGH, MED, LOW"));
     ok(IDENTIFY_PROMPT.includes("polo shirt"));
   });
 
@@ -478,6 +479,18 @@ function toolStream(options: { trailingNewline: boolean }): string {
   return options.trailingNewline ? `${body}\n` : body;
 }
 
+describe("Test Scanner 1 request shape", () => {
+  test("forces the identify tool for Haiku and never forces it for Sonnet 5.5", () => {
+    const haiku = buildIdentifyRequest({ model: "claude-haiku-5-5", content: [], stream: true });
+    equal((haiku.tool_choice as { type?: string }).type, "tool");
+    const sonnet = buildIdentifyRequest({ model: "claude-sonnet-5-5", content: [], stream: true });
+    equal(sonnet.tool_choice, undefined);
+    equal(sonnet.tools, undefined);
+    ok(!JSON.stringify(sonnet).includes('"type":"tool"'));
+    ok(!JSON.stringify(sonnet).includes('"type":"any"'));
+  });
+});
+
 describe("Test Scanner 1 thinking policy", () => {
   test("omits thinking for Sonnet 5.5 and when the API rejects disabled thinking", () => {
     equal(thinkingParamForModel("claude-sonnet-5-5"), undefined);
@@ -541,9 +554,10 @@ describe("Test Scanner 1 deploy bundle", () => {
     ok(entry.includes("consume_scan_quota"));
     ok(entry.includes("scanQuotaBlock"));
     ok(entry.includes("TEST_SCANNER_HEDGE_MODEL"));
-    ok(entry.includes("identify_item"));
+    ok(readFileSync(path.join(root, "identifyRequest.ts"), "utf8").includes("identify_item"));
     ok(existsSync(path.join(root, "identifyStream.ts")));
     ok(existsSync(path.join(root, "thinkingPolicy.ts")));
+    ok(existsSync(path.join(root, "identifyRequest.ts")));
     ok(entry.includes("identify_winner"));
     ok(entry.includes('scanner: SCANNER_ID') || entry.includes('"test-scanner-1"'));
     ok(!entry.includes("../_shared/"));
