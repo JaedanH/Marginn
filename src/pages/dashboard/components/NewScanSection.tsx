@@ -198,7 +198,7 @@ export default function NewScanSection({
       const encoded = await encodeImageForScan(selectedFile, scanEncodeLongEdge(mode));
       const photoHash = await perceptualHashFromFile(selectedFile);
 
-      const response = await fetch(supabaseFunctionUrl(scannerFunctionSlug(mode === 'compare' ? 'fast' : mode)), {
+      const response = await fetch(supabaseFunctionUrl(scannerFunctionSlug(mode)), {
         method: 'POST',
         headers: await edgeFunctionAuthHeaders({ session }),
         body: JSON.stringify({

@@ -1,5 +1,5 @@
 /**
- * Side-by-side latency and accuracy bench for analyse-item and analyse-item-fast.
+ * Side-by-side latency and accuracy bench for analyse-item and Test Scanner 1 (test-scanner-1).
  *
  *   SCAN_BENCH_JWT=... SCAN_BENCH_URL=https://<ref>.supabase.co SCAN_BENCH_ANON=... \
  *     node --experimental-strip-types tools/bench-scanner.ts ./photos ./labels.json
@@ -8,7 +8,7 @@
  *
  * Both calls send bypass_cache and dry_run. analyse-item honours dry_run only with a
  * service-role bearer, so set SCAN_BENCH_SERVICE_ROLE to avoid writing classic scans.
- * The fast function accepts dry_run with a user JWT.
+ * Test Scanner 1 accepts dry_run with a user JWT.
  */
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -156,7 +156,7 @@ for (const file of files) {
   const classicJwt = serviceJwt || userJwt;
   const classicRow = await callScanner({ base, slug: "analyse-item", jwt: classicJwt, anon, imageBase64, mime });
   classicRow.file = file;
-  const fastRow = await callScanner({ base, slug: "analyse-item-fast", jwt: userJwt, anon, imageBase64, mime });
+  const fastRow = await callScanner({ base, slug: "test-scanner-1", jwt: userJwt, anon, imageBase64, mime });
   fastRow.file = file;
   classic.push(classicRow);
   fast.push(fastRow);
@@ -175,5 +175,5 @@ for (const file of files) {
 
 console.log(JSON.stringify({
   classic: summarise("analyse-item", classic, labels),
-  fast: summarise("analyse-item-fast", fast, labels),
+  testScanner1: summarise("test-scanner-1", fast, labels),
 }, null, 2));

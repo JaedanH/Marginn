@@ -1,25 +1,28 @@
 /**
- * Fast alternative scanner. Does not replace analyse-item.
+ * Test Scanner 1 — alternative to analyse-item. Does not replace it.
  *
  * Secrets: ANTHROPIC_API_KEY, EBAY_CLIENT_ID + EBAY_CLIENT_SECRET
  * (EBAY_APP_ID / EBAY_CERT_ID accepted), SUPABASE_URL, SUPABASE_ANON_KEY,
  * SUPABASE_SERVICE_ROLE_KEY. Optional GOOGLE_VISION_API_KEY for OCR and logos.
+ * Optional TEST_SCANNER_MODEL (default claude-haiku-5-5) and
+ * TEST_SCANNER_SECOND_PASS_MODEL (default claude-sonnet-5-5).
  *
  * No marketplace HTML scraping. Prices come from the official eBay Browse API
  * (EBAY_GB) and Marginn item_whitelist aggregates.
+ * Shared helpers live in ./_shared so a standalone MCP deploy can resolve them.
  */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { browserPreflightResponse, corsHeadersForRequest, jsonResponse } from "../_shared/cors.ts";
-import { pickBody } from "../_shared/sanitizeBody.ts";
-import { validateScanImageInput, type ValidatedScanImage } from "../_shared/imageValidation.ts";
-import { enforceUserRateLimit, RATE_LIMIT_SLUG_ANALYSE_ITEM } from "../_shared/rateLimit.ts";
-import { withRequestLog, type RequestLogHandle } from "../_shared/requestLog.ts";
-import { recordScanFailureStreak } from "../_shared/scanFailureStreak.ts";
-import { fingerprintFromMultipleScanBase64 } from "../_shared/identificationCache.ts";
-import { buildPricingSearch, readConfidence } from "../_shared/brandSearchQuery.ts";
-import { calculateFlipScore } from "../_shared/flipScore.ts";
-import { calculateMScore, mScoreTierFromBrandRow } from "../_shared/calculateMScore.ts";
+import { browserPreflightResponse, corsHeadersForRequest, jsonResponse } from "./_shared/cors.ts";
+import { pickBody } from "./_shared/sanitizeBody.ts";
+import { validateScanImageInput, type ValidatedScanImage } from "./_shared/imageValidation.ts";
+import { enforceUserRateLimit, RATE_LIMIT_SLUG_ANALYSE_ITEM } from "./_shared/rateLimit.ts";
+import { withRequestLog, type RequestLogHandle } from "./_shared/requestLog.ts";
+import { recordScanFailureStreak } from "./_shared/scanFailureStreak.ts";
+import { fingerprintFromMultipleScanBase64 } from "./_shared/identificationCache.ts";
+import { buildPricingSearch, readConfidence } from "./_shared/brandSearchQuery.ts";
+import { calculateFlipScore } from "./_shared/flipScore.ts";
+import { calculateMScore, mScoreTierFromBrandRow } from "./_shared/calculateMScore.ts";
 import {
   brandFromOcrText,
   canonicalBrand,
@@ -46,8 +49,20 @@ import { buildFastSearchQuery, needsSecondPass, normaliseCondition } from "./que
 import { scanQuotaBlock } from "./quota.ts";
 
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
-const FAST_MODEL = "claude-haiku-5-5";
-const SECOND_MODEL = "claude-sonnet-5-5";
+/** Confirmed Claude API id for Haiku 5.5 (Active Latest as of Dec 2026). */
+const DEFAULT_TEST_SCANNER_MODEL = "claude-haiku-5-5";
+/** Confirmed Claude API id for the gated accuracy pass. */
+const DEFAULT_SECOND_PASS_MODEL = "claude-sonnet-5-5";
+const SCANNER_ID = "test-scanner-1";
+const CACHE_TABLE = "scan_test1_cache";
+
+function testScannerModel(): string {
+  return env("TEST_SCANNER_MODEL") || DEFAULT_TEST_SCANNER_MODEL;
+}
+
+function testScannerSecondPassModel(): string {
+  return env("TEST_SCANNER_SECOND_PASS_MODEL") || DEFAULT_SECOND_PASS_MODEL;
+}
 const IDENTIFY_TIMEOUT_MS = 2200;
 const SECOND_PASS_TIMEOUT_MS = 1600;
 const VISION_OCR_TIMEOUT_MS = 900;
@@ -103,7 +118,7 @@ function ebayClient(): { id: string; secret: string } {
 
 function schedule(task: Promise<unknown>) {
   const wrapped = task.catch((err) => {
-    console.warn("analyse-item-fast background:", err instanceof Error ? err.message : "unknown");
+    console.warn("test-scanner-1 background:", err instanceof Error ? err.message : "unknown");
   });
   try {
     if (typeof EdgeRuntime !== "undefined" && EdgeRuntime?.waitUntil) {
@@ -365,7 +380,7 @@ function comparablesFromListings(listings: Listing[], scanBrand: string) {
   };
 }
 
-serve(withRequestLog("analyse-item-fast", async (req, log: RequestLogHandle) => {
+serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
   if (req.method === "OPTIONS") return browserPreflightResponse(req);
   const started = Date.now();
   let admin: SupabaseClient | null = null;
@@ -444,13 +459,14 @@ serve(withRequestLog("analyse-item-fast", async (req, log: RequestLogHandle) => 
 
     if (admin && !bypassCache) {
       const keys = [`sha:${sha}`, phash ? `ph:${phash}` : ""].filter(Boolean);
-      const { data: cached } = await admin
-        .from("scan_fast_cache")
+      const { data: cached, error: cacheErr } = await admin
+        .from(CACHE_TABLE)
         .select("payload, created_at")
         .in("cache_key", keys)
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
+      if (cacheErr) console.warn("scan_test1_cache lookup skipped:", cacheErr.message);
       const created = cached?.created_at ? Date.parse(String(cached.created_at)) : 0;
       if (cached?.payload && Date.now() - created < 48 * 60 * 60 * 1000) {
         const payload = {
@@ -458,7 +474,7 @@ serve(withRequestLog("analyse-item-fast", async (req, log: RequestLogHandle) => 
           scanId: crypto.randomUUID(),
           identification_from_cache: true,
           fingerprint_from_cache: true,
-          scanner: "fast",
+          scanner: SCANNER_ID,
           timings_ms: { total: Date.now() - started, cache: true },
         };
         if (streamWanted) {
@@ -482,7 +498,7 @@ serve(withRequestLog("analyse-item-fast", async (req, log: RequestLogHandle) => 
     const [ocr, catalogue, modelRaw] = await Promise.all([
       ocrPromise,
       brandsPromise,
-      callIdentifyModel(images, FAST_MODEL, IDENTIFY_TIMEOUT_MS, ""),
+      callIdentifyModel(images, testScannerModel(), IDENTIFY_TIMEOUT_MS, ""),
     ]);
     void tokenPrefetch;
 
@@ -529,7 +545,7 @@ serve(withRequestLog("analyse-item-fast", async (req, log: RequestLogHandle) => 
       try {
         const retry = await callIdentifyModel(
           images,
-          SECOND_MODEL,
+          testScannerSecondPassModel(),
           SECOND_PASS_TIMEOUT_MS,
           `${ocr.text}\n${String(modelRaw.visible_text ?? "")}`.trim(),
         );
@@ -605,7 +621,7 @@ serve(withRequestLog("analyse-item-fast", async (req, log: RequestLogHandle) => 
         scanId,
         fingerprint,
         identification_from_cache: false,
-        scanner: "fast",
+        scanner: SCANNER_ID,
       },
     };
 
@@ -731,7 +747,7 @@ serve(withRequestLog("analyse-item-fast", async (req, log: RequestLogHandle) => 
         comparables_average_price: comparables.average_price,
         comparables_overall_confidence: comparables.overall_confidence,
         identification_from_cache: false,
-        scanner: "fast",
+        scanner: SCANNER_ID,
         second_pass: secondPass,
         brand_source: merged.source,
         price_source: pricedResale.source,
@@ -804,7 +820,7 @@ serve(withRequestLog("analyse-item-fast", async (req, log: RequestLogHandle) => 
 
     return jsonResponse(req, await finish(), 200);
   } catch (err) {
-    console.error("analyse-item-fast:", err instanceof Error ? err.message : "unknown");
+    console.error("test-scanner-1:", err instanceof Error ? err.message : "unknown");
     if (admin) await recordScanFailureStreak(admin, userId);
     return jsonResponse(req, { error: "Scan failed", message: "Internal server error" }, 500);
   }
@@ -882,8 +898,8 @@ async function persistScan(args: {
       { cache_key: `sha:${args.sha}`, phash: args.phash, payload },
       ...(args.phash ? [{ cache_key: `ph:${args.phash}`, phash: args.phash, payload }] : []),
     ];
-    const { error: fastErr } = await args.admin.from("scan_fast_cache").upsert(rows, { onConflict: "cache_key" });
-    if (fastErr) console.warn("scan_fast_cache:", fastErr.message);
+    const { error: fastErr } = await args.admin.from(CACHE_TABLE).upsert(rows, { onConflict: "cache_key" });
+    if (fastErr) console.warn("scan_test1_cache:", fastErr.message);
   })());
 
   const { data: tokenRow } = await args.admin.from("scans").select("share_token").eq("id", args.scanId).maybeSingle();

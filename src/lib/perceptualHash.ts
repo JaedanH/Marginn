@@ -1,4 +1,4 @@
-/** 8×8 average hash of a canvas, sent to analyse-item-fast as perceptual_hash. */
+/** 8×8 average hash of a canvas, sent to Test Scanner 1 as perceptual_hash. */
 
 export function averageHashFromRgba(data: Uint8ClampedArray, width: number, height: number): string {
   const samples = new Array<number>(64);

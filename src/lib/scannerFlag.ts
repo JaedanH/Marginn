@@ -1,6 +1,8 @@
-/** Client switch between the classic analyse-item scanner and analyse-item-fast. */
+/** Client switch between the classic analyse-item scanner and Test Scanner 1. */
 
-export type ScannerMode = 'classic' | 'fast' | 'compare';
+export type ScannerMode = 'classic' | 'test1' | 'compare';
+
+export const TEST_SCANNER_LABEL = 'Test Scanner 1';
 
 const COMPARE_KEY = 'marginn_scanner_compare';
 
@@ -21,14 +23,14 @@ export function scannerMode(search = typeof window !== 'undefined' ? window.loca
   } catch {
     /* private mode */
   }
-  return readViteScanner() === 'fast' ? 'fast' : 'classic';
+  return readViteScanner() === 'test1' ? 'test1' : 'classic';
 }
 
-export function scannerFunctionSlug(mode: ScannerMode = scannerMode()): 'analyse-item' | 'analyse-item-fast' {
-  return mode === 'fast' ? 'analyse-item-fast' : 'analyse-item';
+export function scannerFunctionSlug(mode: ScannerMode = scannerMode()): 'analyse-item' | 'test-scanner-1' {
+  return mode === 'test1' || mode === 'compare' ? 'test-scanner-1' : 'analyse-item';
 }
 
-/** Fast path uploads a smaller JPEG so identification stays inside the latency budget. */
+/** Test Scanner 1 uploads a smaller JPEG so identification stays inside the latency budget. */
 export function scanEncodeLongEdge(mode: ScannerMode = scannerMode()): number {
   return mode === 'classic' ? 1568 : 768;
 }

@@ -1,10 +1,12 @@
 import { describe, test } from "node:test";
 import { equal, ok } from "node:assert/strict";
-import { brandFromOcrText, mergeBrandEvidence } from "../supabase/functions/analyse-item-fast/brandNormalise.ts";
-import { averageHashFromGray8x8, hammingDistanceHex, normalisePhash } from "../supabase/functions/analyse-item-fast/phash.ts";
-import { resolveFastResale, whitelistPriceBand } from "../supabase/functions/analyse-item-fast/pricingMath.ts";
-import { buildFastSearchQuery, isWeakSearchQuery, needsSecondPass } from "../supabase/functions/analyse-item-fast/query.ts";
-import { scanQuotaBlock } from "../supabase/functions/analyse-item-fast/quota.ts";
+import { readFileSync, existsSync } from "node:fs";
+import path from "node:path";
+import { brandFromOcrText, mergeBrandEvidence } from "../supabase/functions/test-scanner-1/brandNormalise.ts";
+import { averageHashFromGray8x8, hammingDistanceHex, normalisePhash } from "../supabase/functions/test-scanner-1/phash.ts";
+import { resolveFastResale, whitelistPriceBand } from "../supabase/functions/test-scanner-1/pricingMath.ts";
+import { buildFastSearchQuery, isWeakSearchQuery, needsSecondPass } from "../supabase/functions/test-scanner-1/query.ts";
+import { scanQuotaBlock } from "../supabase/functions/test-scanner-1/quota.ts";
 import { averageHashFromRgba } from "../src/lib/perceptualHash.ts";
 
 describe("fast scanner query", () => {
@@ -127,5 +129,36 @@ describe("fast scanner price bands", () => {
     });
     equal(priced.source, "item_whitelist");
     ok(priced.resaleGbp > 0);
+  });
+});
+
+describe("Test Scanner 1 deploy bundle", () => {
+  test("entrypoint resolves every relative import inside the function folder", () => {
+    const root = path.join("supabase", "functions", "test-scanner-1");
+    const entry = readFileSync(path.join(root, "index.ts"), "utf8");
+    ok(entry.includes('claude-haiku-5-5'));
+    ok(entry.includes("TEST_SCANNER_MODEL"));
+    ok(entry.includes("TEST_SCANNER_SECOND_PASS_MODEL"));
+    ok(entry.includes('scanner: SCANNER_ID') || entry.includes('"test-scanner-1"'));
+    ok(!entry.includes("../_shared/"));
+    const imports = [...entry.matchAll(/from "(\.\/[^"]+)"/g)].map((match) => match[1]!);
+    ok(imports.length > 0);
+    for (const rel of imports) {
+      ok(existsSync(path.join(root, rel)), rel);
+    }
+    for (const shared of [
+      "cors.ts",
+      "sanitizeBody.ts",
+      "imageValidation.ts",
+      "rateLimit.ts",
+      "requestLog.ts",
+      "scanFailureStreak.ts",
+      "identificationCache.ts",
+      "brandSearchQuery.ts",
+      "flipScore.ts",
+      "calculateMScore.ts",
+    ]) {
+      ok(existsSync(path.join(root, "_shared", shared)), shared);
+    }
   });
 });

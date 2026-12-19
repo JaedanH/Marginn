@@ -19,7 +19,7 @@ verify_jwt = false
 [functions.analyse-item]
 verify_jwt = true
 
-[functions.analyse-item-fast]
+[functions.test-scanner-1]
 verify_jwt = true
 
 [functions.delete-account]

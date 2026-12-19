@@ -9,7 +9,7 @@ interface ImportMetaEnv {
   readonly VITE_AUTH_ALLOWLIST_EMAILS?: string;
   /** When "true" or "1", sign-in, sign-up, and password reset skip the allowlist. */
   readonly VITE_AUTH_ALLOWLIST_OFF?: string;
-  /** `fast` uses analyse-item-fast. Unset or `classic` keeps analyse-item. */
+  /** `test1` uses Test Scanner 1 (`test-scanner-1`). Unset or `classic` keeps analyse-item. */
   readonly VITE_SCANNER?: string;
 }
 

@@ -10,7 +10,7 @@ import { useToast } from '../../context/ToastContext';
 import { supabase, edgeFunctionAuthHeaders } from '@/supabaseClient';
 import { supabaseFunctionUrl } from '../../lib/supabaseFunctions';
 import { perceptualHashFromFile } from '../../lib/perceptualHash';
-import { scanEncodeLongEdge, scannerFunctionSlug, scannerMode } from '../../lib/scannerFlag';
+import { scanEncodeLongEdge, scannerFunctionSlug, scannerMode, TEST_SCANNER_LABEL } from '../../lib/scannerFlag';
 import {
   buildEffectiveMargin,
   encodeImageForScan,
@@ -1167,7 +1167,7 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
         console.warn('[Scan] No access token on analyse-item request — history may not save');
       }
 
-      const edgeUrl = supabaseFunctionUrl(scannerFunctionSlug(mode === 'compare' ? 'fast' : mode));
+      const edgeUrl = supabaseFunctionUrl(scannerFunctionSlug(mode));
       if (mode === 'compare') {
         const classicStarted = Date.now();
         void fetch(supabaseFunctionUrl('analyse-item'), {
@@ -1178,9 +1178,11 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
           const classicJson = (await classicRes.json().catch(() => ({}))) as Record<string, unknown>;
           const classicAi = (classicJson.ai ?? {}) as Record<string, unknown>;
           setCompareSummary(
-            `Classic ${Date.now() - classicStarted} ms · ${String(classicAi.brand_name ?? classicJson.brand_name ?? '—')} · ${String(classicJson.searchQuery ?? '—')}`,
+            `${TEST_SCANNER_LABEL} vs classic · Classic ${Date.now() - classicStarted} ms · ${String(classicAi.brand_name ?? classicJson.brand_name ?? '—')} · ${String(classicJson.searchQuery ?? '—')}`,
           );
-        }).catch(() => setCompareSummary('Classic scanner did not return a result.'));
+        }).catch(() => setCompareSummary(`${TEST_SCANNER_LABEL}: classic scanner did not return a result.`));
+      } else if (mode === 'test1') {
+        setCompareSummary(TEST_SCANNER_LABEL);
       } else {
         setCompareSummary(null);
       }
