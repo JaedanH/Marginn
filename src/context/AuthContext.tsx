@@ -6,6 +6,7 @@ import {
   isAuthAllowlistActive,
   isEmailAllowlisted,
 } from '../lib/authAllowlist';
+import { nextMonthlyResetIso, parseProfileResetDate, utcDateOnly } from '../lib/profileResetDate';
 
 export interface UserProfile {
   id: string;
@@ -41,10 +42,6 @@ function firstOfNextUtcMonthIso(): string {
   return next.toISOString().slice(0, 10);
 }
 
-function utcDateOnly(d: Date): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-}
-
 /** When past scans_reset_date, zero usage and restore monthly quota (free / scout only). */
 async function maybeResetMonthlyScans(
   userId: string,
@@ -59,15 +56,15 @@ async function maybeResetMonthlyScans(
   const resetStr = profile.scans_reset_date;
   if (!resetStr) return profile;
 
+  const parsedReset = parseProfileResetDate(resetStr);
+  if (!parsedReset) return profile;
+
   const today = utcDateOnly(new Date());
-  const resetDay = utcDateOnly(new Date(`${resetStr}T00:00:00Z`));
+  const resetDay = utcDateOnly(parsedReset);
   if (today < resetDay) return profile;
 
-  let next = new Date(resetDay);
-  while (utcDateOnly(next) <= today) {
-    next = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 1));
-  }
-  const nextIso = next.toISOString().slice(0, 10);
+  const nextIso = nextMonthlyResetIso(resetDay, today);
+  if (!nextIso) return profile;
 
   const { error } = await supabase
     .from('profiles')
@@ -145,18 +142,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           });
           const retry = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
           if (retry.data) {
-            let row = retry.data as UserProfile;
-            row = await maybeResetMonthlyScans(userId, row);
+            const row = retry.data as UserProfile;
             setProfile(row);
+            try {
+              setProfile(await maybeResetMonthlyScans(userId, row));
+            } catch (resetErr) {
+              console.error('[maybeResetMonthlyScans] failed', resetErr);
+            }
             return;
           }
         }
         setProfile(null);
         return;
       }
-      let row = data as UserProfile;
-      row = await maybeResetMonthlyScans(userId, row);
+      const row = data as UserProfile;
       setProfile(row);
+      try {
+        setProfile(await maybeResetMonthlyScans(userId, row));
+      } catch (resetErr) {
+        console.error('[maybeResetMonthlyScans] failed', resetErr);
+      }
+    } catch (err) {
+      console.error('[fetchProfile] failed', err);
     } finally {
       setProfileLoading(false);
     }

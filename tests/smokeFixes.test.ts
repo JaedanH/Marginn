@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { resolveBrandAndStyle } from '../src/charity/brandStyle.ts';
-import { REFERRAL_ORDER_COLUMN, referralWhen } from '../src/lib/referralOrder.ts';
+import { REFERRAL_ORDER_COLUMN, formatReferralDate, referralWhen } from '../src/lib/referralOrder.ts';
 import { scansRemaining } from '../src/lib/scansRemaining.ts';
 import { scannedDraftTitle } from '../src/listings/draftTitle.ts';
 import { giftAidForRole, hmrcGiftAidCsv, type GiftAidDonor, type GiftAidSale } from '../src/listings/giftAid.ts';
@@ -14,6 +14,7 @@ describe('smoke-test fixes', () => {
   it('orders referrals by date_referred, which exists on the live table', () => {
     assert.equal(REFERRAL_ORDER_COLUMN, 'date_referred');
     assert.equal(referralWhen({ date_referred: '2026-12-01T00:00:00.000Z' }), '2026-12-01T00:00:00.000Z');
+    assert.equal(formatReferralDate({ created_at: null, date_referred: null }), '—');
   });
 
   it('uses one remaining-scan figure and does not treat a missing profile as zero', () => {

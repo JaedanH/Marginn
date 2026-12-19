@@ -5,7 +5,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { AUTHENTICATE_ITEM_SYSTEM_PROMPT } from "../_shared/authenticatePrompt.ts";
-import { browserPreflightResponse, jsonResponse } from "../_shared/cors.ts";
+import { browserPreflightResponse, corsHeadersForRequest, jsonResponse } from "../_shared/cors.ts";
 import { validateScanImageInput } from "../_shared/imageValidation.ts";
 import { withRequestLog, type RequestLogHandle } from "../_shared/requestLog.ts";
 
@@ -56,9 +56,36 @@ function parseAuthenticationJson(raw: string): AuthenticationResult {
   };
 }
 
+/** Copy CORS onto any response, including withRequestLog 500s that omit them. */
+function withCorsHeaders(req: Request, res: Response): Response {
+  const headers = new Headers(res.headers);
+  for (const [key, value] of Object.entries(corsHeadersForRequest(req))) {
+    headers.set(key, value);
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 serve(async (req) => {
-  if (req.method === "OPTIONS") return browserPreflightResponse(req);
-  return withRequestLog("authenticate-item", async (req, log: RequestLogHandle) => {
+  try {
+    if (req.method === "OPTIONS") return browserPreflightResponse(req);
+    const res = await withRequestLog("authenticate-item", handleAuthenticateItem)(req);
+    return withCorsHeaders(req, res);
+  } catch (e) {
+    console.error("[authenticate-item] unhandled:", e instanceof Error ? e.message : String(e));
+    return jsonResponse(req, { error: "Internal server error" }, 500);
+  }
+});
+
+async function handleAuthenticateItem(req: Request, log: RequestLogHandle): Promise<Response> {
+  try {
+    return await authenticateItem(req, log);
+  } catch (e) {
+    console.error("[authenticate-item] handler:", e instanceof Error ? e.message : String(e));
+    return jsonResponse(req, { error: "Internal server error" }, 500);
+  }
+}
+
+async function authenticateItem(req: Request, log: RequestLogHandle): Promise<Response> {
     if (req.method === "OPTIONS") return browserPreflightResponse(req);
     if (req.method !== "POST") return jsonResponse(req, { error: "Method not allowed" }, 405);
 
@@ -102,8 +129,8 @@ serve(async (req) => {
     if (!imageRaw) return jsonResponse(req, { error: "imageBase64 required" }, 400);
     if (!brandName) return jsonResponse(req, { error: "brandName required" }, 400);
 
-    const validated = validateScanImageInput(imageRaw, mimeRaw);
-    if ("error" in validated) return jsonResponse(req, { error: validated.error }, 400);
+    const validated = validateScanImageInput(req, imageRaw, mimeRaw);
+    if (validated instanceof Response) return validated;
 
     const userText =
       `Brand to authenticate: ${brandName}\nItem type: ${itemType || "unknown"}\n\nReturn ONLY the JSON object specified in your instructions.`;
@@ -193,5 +220,4 @@ serve(async (req) => {
       authentication_verdict,
       scan_id: scanId || null,
     }, 200);
-  })(req);
-});
+}

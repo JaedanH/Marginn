@@ -5,7 +5,7 @@ import Button from '../../../components/base/Button';
 import { useAuth } from '../../../context/AuthContext';
 import { supabase } from '../../../supabaseClient';
 import { useToast } from '../../../context/ToastContext';
-import { REFERRAL_ORDER_COLUMN, referralWhen } from '../../../lib/referralOrder';
+import { REFERRAL_ORDER_COLUMN, formatReferralDate } from '../../../lib/referralOrder';
 
 interface Referral {
   id: string;
@@ -178,11 +178,7 @@ export default function ReferPage() {
                         {ref.referred_email ?? 'Anonymous'}
                       </p>
                       <p className="text-xs text-gray-400">
-                        {new Date(referralWhen(ref)).toLocaleDateString('en-GB', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: 'numeric',
-                        })}
+                        {formatReferralDate(ref)}
                       </p>
                     </div>
                   </div>

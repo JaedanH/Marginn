@@ -24,7 +24,7 @@ function normalizeMode(raw: string | undefined | null): ScanModeSetting {
 }
 
 export default function SettingsPage() {
-  const { user, profile, updatePassword, refreshProfile, signOut } = useAuth();
+  const { user, profile, profileLoading, updatePassword, refreshProfile, signOut } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -49,9 +49,13 @@ export default function SettingsPage() {
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   useEffect(() => {
-    setFullName(profile?.full_name ?? '');
+    if (profileLoading) return;
+    const fromProfile = profile?.full_name?.trim() ?? '';
+    const metaName = user?.user_metadata?.full_name;
+    const fromMeta = typeof metaName === 'string' ? metaName.trim() : '';
+    setFullName(fromProfile || fromMeta);
     setDefaultMode(normalizeMode(profile?.default_mode));
-  }, [profile?.full_name, profile?.default_mode]);
+  }, [profile?.full_name, profile?.default_mode, profileLoading, user?.user_metadata?.full_name]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
