@@ -32,5 +32,5 @@ export function scannerFunctionSlug(mode: ScannerMode = scannerMode()): 'analyse
 
 /** Test Scanner 1 uploads a smaller JPEG so identification stays inside the latency budget. */
 export function scanEncodeLongEdge(mode: ScannerMode = scannerMode()): number {
-  return mode === 'classic' ? 1568 : 768;
+  return mode === 'classic' ? 1568 : 512;
 }

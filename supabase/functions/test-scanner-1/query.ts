@@ -21,7 +21,29 @@ export const WEAK_QUERY_WORDS = new Set([
   "product",
   "item",
   "unknown",
+  "unbranded",
+  "none",
 ]);
+
+const PLACEHOLDER_QUERY_WORDS = new Set([
+  "unknown",
+  "unbranded",
+  "none",
+  "unknownbrand",
+  "nobrand",
+]);
+
+/** Strip placeholder brand words from any query string. */
+export function stripPlaceholderQuery(query: string): string {
+  return query
+    .split(/\s+/)
+    .filter((word) => {
+      const key = word.toLowerCase().replace(/[^a-z0-9]+/g, "");
+      return key && !PLACEHOLDER_QUERY_WORDS.has(key);
+    })
+    .join(" ")
+    .trim();
+}
 
 const CONNECTORS = new Set(["and", "with", "of", "for", "the", "a", "an", "in", "on"]);
 const GENERIC_MATERIALS = new Set([
@@ -77,9 +99,18 @@ export function normaliseItemBucket(raw: unknown): "HIGH" | "MED" | "LOW" {
   return "MED";
 }
 
+const SPECIFIC_TYPES = [
+  "polo shirt",
+  "blazer dress",
+  "casserole dish",
+  "t-shirt",
+];
+
 const TYPE_PRIORITY = [
   "casserole dish",
   "casserole",
+  "polo shirt",
+  "blazer dress",
   "jacket",
   "blazer",
   "coat",
@@ -92,25 +123,31 @@ const TYPE_PRIORITY = [
   "shirt",
   "skirt",
   "trousers",
+  "top",
   "bag",
   "mug",
   "plate",
+  "drill",
 ];
 
-/** Keep one resale item type. "blazer dress jacket" becomes jacket. */
+/** Keep one resale item type. Specific names such as polo shirt and blazer dress stay. */
 export function primaryItemType(raw: string): string {
   const text = raw.trim().toLowerCase();
   if (!text) return "";
+  for (const specific of SPECIFIC_TYPES) {
+    if (!(text === specific || text.includes(specific))) continue;
+    if (specific === "blazer dress" && /\b(jacket|coat)\b/.test(text)) continue;
+    return specific;
+  }
   const hits = TYPE_PRIORITY.filter((type) => new RegExp(`\\b${type}\\b`).test(text));
   if (hits.length === 0) return raw.trim();
   if (hits.includes("jacket")) return "jacket";
-  if (hits.includes("blazer") && hits.includes("dress") && hits.length === 2) return "dress";
   if (hits.includes("blazer")) return "blazer";
-  if (hits.includes("casserole dish") || hits.includes("casserole")) return "casserole dish";
-  return hits[hits.length - 1] ?? raw.trim();
+  if (hits.includes("casserole")) return "casserole dish";
+  return hits[0] ?? raw.trim();
 }
 
-const OTHER_TYPE_WORDS = new Set(TYPE_PRIORITY.flatMap((type) => type.split(" ")));
+const OTHER_TYPE_WORDS = new Set(TYPE_PRIORITY.flatMap((type) => type.split(/[\s-]+/)));
 
 /** Drop extra garment nouns so the query keeps one item type. */
 export function keepOneItemType(query: string, itemType: string): string {
@@ -150,7 +187,8 @@ export function queryContainsBrand(query: string, brand: string): boolean {
 
 function detectedBrand(brand: string): string {
   const trimmed = brand.trim();
-  if (!trimmed || trimmed.toLowerCase() === "unknown") return "";
+  const key = trimmed.toLowerCase();
+  if (!trimmed || key === "unknown" || key === "unbranded" || key === "none" || key === "n/a") return "";
   return trimmed;
 }
 
@@ -181,7 +219,7 @@ export function cleanSearchQuery(query: string, brand = "", itemType = "", produ
   const tokens: string[] = [];
   for (const token of raw) {
     const key = token.toLowerCase();
-    if (key === "unknown" || key === "unknownbrand" || key === "likely") continue;
+    if (PLACEHOLDER_QUERY_WORDS.has(key) || key === "likely") continue;
     if (GENERIC_MATERIALS.has(key)) continue;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -270,7 +308,7 @@ export function buildFastSearchQuery(input: {
   if (isWeakSearchQuery(query)) {
     query = [brand, input.productLine, itemType || "clothing"].filter(Boolean).join(" ");
   }
-  return keepOneItemType(cleanSearchQuery(query, brand, itemType, input.productLine), itemType);
+  return stripPlaceholderQuery(keepOneItemType(cleanSearchQuery(query, brand, itemType, input.productLine), itemType));
 }
 
 const ITEM_TYPE_HINTS = [

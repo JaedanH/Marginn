@@ -6,7 +6,7 @@ import { brandFromOcrText, canonicalBrand, mergeBrandEvidence } from "../supabas
 import { averageHashFromGray8x8, hammingDistanceHex, normalisePhash } from "../supabase/functions/test-scanner-1/phash.ts";
 import { relevantBrowsePrices, resolveFastResale, whitelistPriceBand } from "../supabase/functions/test-scanner-1/pricingMath.ts";
 import { IDENTIFY_PROMPT } from "../supabase/functions/test-scanner-1/identifySchema.ts";
-import { buildFastSearchQuery, isWeakSearchQuery, itemTypeFromText, needsSecondPass, normaliseItemBucket, primaryItemType } from "../supabase/functions/test-scanner-1/query.ts";
+import { buildFastSearchQuery, isWeakSearchQuery, itemTypeFromText, needsSecondPass, normaliseItemBucket, primaryItemType, stripPlaceholderQuery } from "../supabase/functions/test-scanner-1/query.ts";
 import { quotaPlanKind, scanQuotaBlock } from "../supabase/functions/test-scanner-1/quota.ts";
 import { averageHashFromRgba } from "../src/lib/perceptualHash.ts";
 
@@ -89,8 +89,8 @@ describe("fast scanner query", () => {
   });
 
   test("tells the model that item_type_bucket is HIGH, MED or LOW", () => {
-    ok(IDENTIFY_PROMPT.includes("item_type_bucket must be one of: HIGH, MED, LOW"));
-    ok(IDENTIFY_PROMPT.includes("Never put the item type in item_type_bucket"));
+    ok(IDENTIFY_PROMPT.includes("item_type_bucket: HIGH, MED, or LOW"));
+    ok(IDENTIFY_PROMPT.includes("polo shirt"));
   });
 
   test("keeps one item type when the model mixes garment names", () => {
@@ -107,6 +107,54 @@ describe("fast scanner query", () => {
     ok(query.toLowerCase().includes("jacket"));
     ok(!query.toLowerCase().includes("dress"));
     ok(!query.toLowerCase().includes("blazer"));
+  });
+
+  test("keeps polo shirt and blazer dress as the item type", () => {
+    equal(primaryItemType("polo shirt"), "polo shirt");
+    equal(primaryItemType("blazer dress"), "blazer dress");
+    const polo = buildFastSearchQuery({
+      brand: "Ralph Lauren",
+      brandTrusted: true,
+      productLine: "",
+      itemType: "polo shirt",
+      colour: "navy",
+      material: "",
+      modelQuery: "Ralph Lauren polo shirt",
+    });
+    ok(polo.toLowerCase().includes("polo"));
+    ok(polo.toLowerCase().includes("shirt"));
+    const blazerDress = buildFastSearchQuery({
+      brand: "Zara",
+      brandTrusted: true,
+      productLine: "",
+      itemType: "blazer dress",
+      colour: "black",
+      material: "",
+      modelQuery: "Zara blazer dress",
+    });
+    ok(blazerDress.toLowerCase().includes("blazer"));
+    ok(blazerDress.toLowerCase().includes("dress"));
+  });
+
+  test("strips Unknown, Unbranded and None from every query", () => {
+    for (const modelQuery of [
+      "Unknown navy blue coat",
+      "Unknown Blue and white dress",
+      "Unbranded navy coat",
+      "None blue dress",
+    ]) {
+      const query = buildFastSearchQuery({
+        brand: modelQuery.split(" ")[0]!,
+        brandTrusted: false,
+        productLine: "",
+        itemType: modelQuery.toLowerCase().includes("dress") ? "dress" : "coat",
+        colour: "",
+        material: "",
+        modelQuery,
+      });
+      ok(!/\b(unknown|unbranded|none)\b/i.test(query), query);
+      ok(!/\b(unknown|unbranded|none)\b/i.test(stripPlaceholderQuery(modelQuery)));
+    }
   });
 
   test("unbranded queries never start with Unknown", () => {
@@ -230,6 +278,37 @@ describe("fast scanner brand cues", () => {
     ok(merged.confidence >= 0.8);
   });
 
+  test("does not let the generic OCR word Animal beat Zara", () => {
+    const catalogue = [{ brand_name: "Animal" }, { brand_name: "Zara" }];
+    equal(brandFromOcrText("ZARA WOMAN ANIMAL PRINT", catalogue).brand, "Animal");
+    const merged = mergeBrandEvidence({
+      modelBrand: "Zara",
+      modelConfidence: 0.86,
+      ocrBrand: "Animal",
+      ocrConfidence: 0.84,
+      logoBrand: "",
+      logoConfidence: 0,
+      catalogue,
+    });
+    equal(merged.brand, "Zara");
+    equal(merged.source, "model");
+  });
+
+  test("recovers Makita from OCR when the model misses it", () => {
+    const ocr = brandFromOcrText("MAKITA 18V drill", []);
+    equal(ocr.brand, "Makita");
+    const merged = mergeBrandEvidence({
+      modelBrand: "Unknown",
+      modelConfidence: 0.2,
+      ocrBrand: ocr.brand,
+      ocrConfidence: ocr.confidence,
+      logoBrand: "",
+      logoConfidence: 0,
+    });
+    equal(merged.brand, "Makita");
+    equal(merged.source, "ocr");
+  });
+
   test("OCR Primark wins over a weaker logo guess", () => {
     const merged = mergeBrandEvidence({
       modelBrand: "Unknown",
@@ -325,6 +404,15 @@ describe("fast scanner price bands", () => {
     ], "Le Creuset", "casserole dish", "GOOD");
     ok(dish.length >= 3);
     ok(dish.every((price) => price >= 95));
+
+    const noLots = relevantBrowsePrices([
+      { title: "Le Creuset casserole dish 22cm", price: 110 },
+      { title: "Le Creuset casserole orange", price: 120 },
+      { title: "Le Creuset round casserole", price: 105 },
+      { title: "Le Creuset lid only", price: 18 },
+      { title: "Le Creuset job lot of lids", price: 25 },
+    ], "Le Creuset", "casserole dish", "GOOD");
+    ok(noLots.every((price) => price >= 105));
   });
 });
 
@@ -337,6 +425,9 @@ describe("Test Scanner 1 deploy bundle", () => {
     ok(entry.includes("TEST_SCANNER_SECOND_PASS_MODEL"));
     ok(entry.includes("quota_counted"));
     ok(entry.includes("consume_scan_quota"));
+    ok(entry.includes("scanQuotaBlock"));
+    ok(entry.includes("TEST_SCANNER_HEDGE_MODEL"));
+    ok(entry.includes("identify_item"));
     ok(entry.includes('scanner: SCANNER_ID') || entry.includes('"test-scanner-1"'));
     ok(!entry.includes("../_shared/"));
     const imports = [...entry.matchAll(/from "(\.\/[^"]+)"/g)].map((match) => match[1]!);

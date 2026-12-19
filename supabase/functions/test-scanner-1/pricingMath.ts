@@ -80,10 +80,16 @@ const TYPE_ALIASES: Record<string, string[]> = {
   blazer: ["blazer", "jacket"],
   coat: ["coat", "jacket"],
   dress: ["dress"],
+  "blazer dress": ["blazer dress", "dress"],
   casserole: ["casserole", "dutch oven", "cocotte"],
-  "polo shirt": ["polo"],
-  shirt: ["shirt", "polo"],
+  "casserole dish": ["casserole", "dutch oven", "cocotte"],
+  "polo shirt": ["polo shirt", "polo"],
+  shirt: ["shirt"],
+  top: ["top", "polo"],
 };
+
+const ACCESSORY_OR_LOT =
+  /\b(job\s*lot|bundle|wholesale|spare|spares|replacement|parts?\s+only|lid\s+only|knob|handle\s+only|for\s+parts)\b/i;
 
 const CONDITION_TERMS: Record<string, string[]> = {
   LIKE_NEW: ["like new", "bnwt", "brand new", "new with tags", "unworn", "mint"],
@@ -103,8 +109,15 @@ function typeMatches(title: string, itemType: string): boolean {
   const type = itemType.trim().toLowerCase();
   if (!type || type === "unknown") return true;
   const hay = title.toLowerCase();
+  if (ACCESSORY_OR_LOT.test(hay)) return false;
+  if (type === "polo shirt" || type === "polo") return /\bpolo\b/.test(hay);
+  if (type === "blazer dress") return hay.includes("blazer") || hay.includes("dress");
+  if (type.includes("casserole")) {
+    if (/\blid\b/.test(hay) && !/\b(casserole|cocotte|dish|dutch)\b/.test(hay)) return false;
+    return /\b(casserole|cocotte|dutch oven|dish)\b/.test(hay);
+  }
   if (hay.includes(type)) return true;
-  const aliases = TYPE_ALIASES[type] ?? TYPE_ALIASES[type.split(/\s+/).pop() ?? ""] ?? [];
+  const aliases = TYPE_ALIASES[type] ?? [];
   return aliases.some((alias) => hay.includes(alias));
 }
 
@@ -151,21 +164,27 @@ export function relevantBrowsePrices(
   conditionGrade = "GOOD",
 ): number[] {
   const trustedBrand = brand.trim() && brand.trim().toLowerCase() !== "unknown";
-  const relevant = listings.filter((listing) => {
+  const usable = listings.filter((listing) => !ACCESSORY_OR_LOT.test(listing.title));
+  const relevant = usable.filter((listing) => {
     if (trustedBrand && !listingMatchesBrand(listing.title, brand)) return false;
-    if (!typeMatches(listing.title, itemType) && trustedBrand) return false;
+    if (!typeMatches(listing.title, itemType)) return false;
     return conditionFits(listing.title, listing.condition, conditionGrade);
   });
-  const scored = listings.filter((listing) =>
+  const scored = usable.filter((listing) =>
     listingRelevance(listing.title, brand, itemType, conditionGrade, listing.condition) >= 0.55
+    && typeMatches(listing.title, itemType)
   );
   const pool = scored.length >= 3
     ? scored
-    : relevant.length >= 3
+    : relevant.length >= 2
     ? relevant
     : trustedBrand
-    ? listings.filter((listing) => listingMatchesBrand(listing.title, brand) && conditionFits(listing.title, listing.condition, conditionGrade))
-    : listings;
+    ? usable.filter((listing) =>
+      listingMatchesBrand(listing.title, brand)
+      && typeMatches(listing.title, itemType)
+      && conditionFits(listing.title, listing.condition, conditionGrade)
+    )
+    : usable;
   return filterOutlierPrices(pool.map((listing) => listing.price));
 }
 

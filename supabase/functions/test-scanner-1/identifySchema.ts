@@ -10,7 +10,6 @@ export const IDENTIFY_SCHEMA = {
     "product_line",
     "colour",
     "condition_grade",
-    "search_query",
     "item_type_bucket",
     "visible_text",
   ],
@@ -35,14 +34,13 @@ export const IDENTIFY_SCHEMA = {
   },
 } as const;
 
-/** Short v3 prompt plus the bucket and single-item-type rules the save path needs. */
+/** Short identify prompt. Specific types such as polo shirt and blazer dress stay intact. */
 export const IDENTIFY_PROMPT = `UK resale photo ID. Read logos, labels, stamps, base marks.
-brand_name is only the brand. Unknown if unread, confidence below 0.4.
-item_type is one common resale name: dress, top, t-shirt, shirt, jumper, hoodie, jacket, coat, jeans, trousers, skirt, trainers, boots, bag, casserole dish, mug, plate. Never combine types.
-A sleeveless dress is a dress. A sleeveless knit top is a top, not a waistcoat, unless it is clearly a waistcoat.
-search_query starts with the brand, then model or line, then that one item type.
+brand_name is only the brand. Unknown if unread.
+item_type is one specific name: polo shirt, blazer dress, dress, top, t-shirt, shirt, jumper, hoodie, jacket, coat, jeans, trousers, skirt, trainers, boots, bag, casserole dish, drill, mug, plate.
+product_line is the model or line if visible, else empty.
 condition_grade: LIKE_NEW, GOOD, LIGHT_WEAR, FADED, CRACKED_LOGO, STAINS, HEAVY_WEAR.
-item_type_bucket must be one of: HIGH, MED, LOW. Never put the item type in item_type_bucket.
+item_type_bucket: HIGH, MED, or LOW.
 visible_text is the words you can read.`;
 
 /** Earlier longer prompt, kept so an offline bench can compare identify latency. */

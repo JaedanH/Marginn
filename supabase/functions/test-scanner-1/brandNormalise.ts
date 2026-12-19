@@ -7,6 +7,9 @@ export interface BrandCatalogueRow {
   brand_name: string;
 }
 
+/** Catalogue brands that are also ordinary words. OCR may use them only when the model agrees. */
+export const AMBIGUOUS_OCR_BRANDS = new Set(["animal"]);
+
 /** Aliases that vision often shortens or drops. Keys are lowercase. */
 export const BRAND_ALIASES: Record<string, string> = {
   "le creuset": "Le Creuset",
@@ -93,6 +96,16 @@ export function canonicalBrand(
   return trimmed;
 }
 
+/** True when the name is a catalogue brand or a known alias. */
+export function isKnownBrand(raw: string, catalogue: readonly BrandCatalogueRow[] = []): boolean {
+  const canonical = canonicalBrand(raw, catalogue);
+  if (!canonical) return false;
+  const lower = canonical.toLowerCase();
+  if (Object.values(BRAND_ALIASES).some((name) => name.toLowerCase() === lower)) return true;
+  if (BRAND_ALIASES[raw.trim().toLowerCase()]) return true;
+  return catalogue.some((row) => String(row.brand_name ?? "").trim().toLowerCase() === lower);
+}
+
 /**
  * Find the longest catalogue / alias brand that appears as a whole phrase in OCR text.
  * Short tokens such as "Next" only match when they are a separate word.
@@ -136,25 +149,33 @@ export function mergeBrandEvidence(input: {
   catalogue?: readonly BrandCatalogueRow[];
 }): { brand: string; confidence: number; source: "logo" | "ocr" | "model" | "none" } {
   const catalogue = input.catalogue ?? [];
-  const logo = canonicalBrand(stripLegalName(input.logoBrand) || input.logoBrand, catalogue);
-  const ocr = canonicalBrand(input.ocrBrand, catalogue);
+  const logoRaw = canonicalBrand(stripLegalName(input.logoBrand) || input.logoBrand, catalogue);
+  const ocrRaw = canonicalBrand(input.ocrBrand, catalogue);
   const model = canonicalBrand(input.modelBrand, catalogue);
+  const modelKnown = Boolean(model) && model.toLowerCase() !== "unknown";
 
-  // Label text wins when it names a brand. A weaker logo guess must not drop Primark or similar OCR hits.
-  if (ocr && input.ocrConfidence >= 0.8) {
-    const modelAgrees = model && model.toLowerCase() === ocr.toLowerCase();
+  const acceptCue = (brand: string, confidence: number, minConfidence: number): boolean => {
+    if (!brand || confidence < minConfidence) return false;
+    if (!isKnownBrand(brand, catalogue)) return false;
+    const agrees = modelKnown && model.toLowerCase() === brand.toLowerCase();
+    if (AMBIGUOUS_OCR_BRANDS.has(brand.toLowerCase()) && !agrees) return false;
+    return true;
+  };
+
+  if (acceptCue(ocrRaw, input.ocrConfidence, 0.8)) {
+    const modelAgrees = modelKnown && model.toLowerCase() === ocrRaw.toLowerCase();
     return {
-      brand: ocr,
+      brand: ocrRaw,
       confidence: modelAgrees ? Math.max(input.modelConfidence, input.ocrConfidence) : input.ocrConfidence,
       source: "ocr",
     };
   }
-  if (logo && input.logoConfidence >= 0.7) {
-    return { brand: logo, confidence: Math.max(input.logoConfidence, 0.86), source: "logo" };
+  if (acceptCue(logoRaw, input.logoConfidence, 0.7)) {
+    return { brand: logoRaw, confidence: Math.max(input.logoConfidence, 0.86), source: "logo" };
   }
-  if (model && model.toLowerCase() !== "unknown") {
+  if (modelKnown && (isKnownBrand(model, catalogue) || input.modelConfidence >= 0.7)) {
     return { brand: model, confidence: input.modelConfidence, source: "model" };
   }
-  if (ocr) return { brand: ocr, confidence: input.ocrConfidence, source: "ocr" };
+  if (modelKnown) return { brand: model, confidence: input.modelConfidence, source: "model" };
   return { brand: "", confidence: 0, source: "none" };
 }
