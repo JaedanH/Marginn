@@ -6,6 +6,7 @@ import { delistOfficial, syncSoldOrders } from './channelClient.ts';
 import { appendDelists, matchChannelSales, planDelists, type SoldOn } from './delist.ts';
 import { attemptExport } from './exportAdapter.ts';
 import { loadLocal, saveLocal } from './localStore.ts';
+import { writeAuditLog } from './auditLog.ts';
 import { recordAudit } from './parityStore.ts';
 import { deleteRemoteStrategy, loadRemote, saveRemoteListing, saveRemoteStrategy } from './remote.ts';
 import { runDueReprices, setFloorPrice } from './reprice.ts';
@@ -54,6 +55,7 @@ export function useListingWorkflow() {
   const [state, setState] = useState<WorkflowState>(EMPTY);
   const [notice, setNotice] = useState<string | null>(null);
   const [source, setSource] = useState<'local' | 'remote'>('local');
+  const [tablesMissing, setTablesMissing] = useState(false);
   const [ready, setReady] = useState(false);
   const stateRef = useRef(state);
   const sourceRef = useRef(source);
@@ -72,7 +74,8 @@ export function useListingWorkflow() {
         saveLocal(shopId, local);
         setState(local);
         setSource('local');
-        setNotice(workspace.mode === 'offline' ? migrationNotice() : practiceNotice());
+        setTablesMissing(workspace.schemaUnavailable);
+        setNotice(workspace.schemaUnavailable ? migrationNotice() : practiceNotice());
         setReady(true);
         return;
       }
@@ -81,6 +84,7 @@ export function useListingWorkflow() {
         if (cancel) return;
         setState(remote);
         setSource('remote');
+        setTablesMissing(false);
         setNotice(null);
       } catch (err) {
         if (cancel) return;
@@ -88,7 +92,9 @@ export function useListingWorkflow() {
         saveLocal(workspace.activeShop.id, local);
         setState(local);
         setSource('local');
-        setNotice(schemaMissing(asSchemaError(err)) ? migrationNotice() : `${errorText(err)} Listings stay on this browser.`);
+        const missing = schemaMissing(asSchemaError(err));
+        setTablesMissing(missing);
+        setNotice(missing ? migrationNotice() : `${errorText(err)} Listings stay on this browser.`);
       }
       if (!cancel) setReady(true);
     };
@@ -96,13 +102,14 @@ export function useListingWorkflow() {
     return () => {
       cancel = true;
     };
-  }, [workspace.mode, workspace.organisation, workspace.activeShop, organisationId, shopId]);
+  }, [workspace.mode, workspace.organisation, workspace.activeShop, workspace.schemaUnavailable, organisationId, shopId]);
 
   const revertOrNotice = useCallback((previous: WorkflowState, next: WorkflowState, err: unknown): string | null => {
     if (schemaMissing(asSchemaError(err))) {
       saveLocal(shopRef.current, next);
       sourceRef.current = 'local';
       setSource('local');
+      setTablesMissing(true);
       setNotice(migrationNotice());
       return null;
     }
@@ -232,7 +239,16 @@ export function useListingWorkflow() {
       detail,
       shopId,
     });
-  }, [shopId, user?.email]);
+    if (sourceRef.current === 'remote') {
+      void writeAuditLog({
+        organisationId,
+        shopId,
+        action,
+        subject,
+        detail,
+      });
+    }
+  }, [organisationId, shopId, user?.email]);
 
   const finishDelist = useCallback(async (listing: WorkflowListing, soldOn: SoldOn, at: string, state: WorkflowState) => {
     const records = [];
@@ -416,6 +432,7 @@ export function useListingWorkflow() {
     ready,
     notice,
     source,
+    tablesMissing,
     organisationId,
     shopId,
     listings: state.listings,

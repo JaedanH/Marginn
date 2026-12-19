@@ -34,7 +34,7 @@ export interface CharityMembership {
   shop_id: string | null;
   user_id: string | null;
   email: string;
-  role: 'chain_admin' | 'shop_manager' | 'volunteer';
+  role: 'chain_admin' | 'shop_manager' | 'volunteer' | 'hq_admin' | 'regional_manager' | 'trustee_readonly';
   status: 'invited' | 'active' | 'revoked';
 }
 
@@ -144,7 +144,7 @@ export async function inviteMember(input: {
   organisationId: string;
   shopId: string | null;
   email: string;
-  role: 'chain_admin' | 'shop_manager' | 'volunteer';
+  role: 'chain_admin' | 'shop_manager' | 'volunteer' | 'hq_admin' | 'regional_manager' | 'trustee_readonly';
 }): Promise<void> {
   const { error } = await supabase.from('charity_memberships').insert({
     organisation_id: input.organisationId,

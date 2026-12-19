@@ -5,7 +5,7 @@ import CharityShell from '../charity/CharityShell';
 import { identifyPhotos } from '../../charity/scan/pipeline';
 import type { ScanPhoto } from '../../charity/scan/types';
 import { runBulkQueue, type BulkAnalysis } from '../../listings/bulk';
-import { parityNotice } from '../../listings/parityStore';
+import { listingShellNotice } from '../../listings/parityStore';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
 import { useStaffRole } from '../../listings/useStaffRole';
 
@@ -21,7 +21,7 @@ export default function BulkUploadPage() {
   const [items, setItems] = useState<BatchItem[]>([]);
   const [progress, setProgress] = useState<Record<string, { status: string; error?: string; draftId?: string }>>({});
   const [busy, setBusy] = useState(false);
-  const banner = workflow.source === 'remote' ? workflow.notice : `${workflow.notice ?? ''} ${parityNotice('practice')}`.trim();
+  const banner = listingShellNotice(workflow);
 
   const addFiles = (list: FileList | File[]) => {
     const next = Array.from(list).filter((file) => file.type.startsWith('image/')).map((file) => ({

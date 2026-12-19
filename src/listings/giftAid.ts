@@ -5,6 +5,8 @@
  * Guidance: https://www.gov.uk/guidance/schedule-spreadsheet-to-claim-back-tax-on-gift-aid-donations
  */
 
+import { canReadGiftAidDonor } from './rbac.ts';
+
 export const HMRC_GIFT_AID_COLUMNS = [
   'Item',
   'Title',
@@ -42,6 +44,21 @@ export interface GiftAidSale {
   soldAt: string;
   netProceedsGbp: number;
   notified: boolean;
+}
+
+/** Donors and sales this role may put on the HMRC schedule. */
+export function giftAidForRole(
+  role: string | null,
+  scopeShopId: string | null,
+  donors: readonly GiftAidDonor[],
+  sales: readonly GiftAidSale[],
+): { donors: GiftAidDonor[]; sales: GiftAidSale[] } {
+  const visibleDonors = donors.filter((donor) => canReadGiftAidDonor(role, scopeShopId, donor.shopId));
+  const ids = new Set(visibleDonors.map((donor) => donor.id));
+  return {
+    donors: visibleDonors,
+    sales: sales.filter((sale) => ids.has(sale.donorId)),
+  };
 }
 
 export function giftAidClaimValue(netProceedsGbp: number): number {

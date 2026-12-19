@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import CharityShell from '../charity/CharityShell';
 import { labelModel } from '../../listings/labels';
-import { parityNotice } from '../../listings/parityStore';
+import { listingShellNotice } from '../../listings/parityStore';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
 
 type Layout = 'thermal' | 'a4';
@@ -11,7 +11,7 @@ export default function LabelsPage() {
   const workflow = useListingWorkflow();
   const [selected, setSelected] = useState<string[]>([]);
   const [layout, setLayout] = useState<Layout>('thermal');
-  const banner = workflow.source === 'remote' ? workflow.notice : `${workflow.notice ?? ''} ${parityNotice('practice')}`.trim();
+  const banner = listingShellNotice(workflow);
   const chosen = workflow.listings.filter((row) => selected.includes(row.id));
   const labels = (chosen.length > 0 ? chosen : workflow.listings.slice(0, 1)).map((row) => ({ id: row.id, model: labelModel(row) }));
 

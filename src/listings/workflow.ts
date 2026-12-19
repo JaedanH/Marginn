@@ -154,7 +154,7 @@ export function migrationNotice(): string {
 }
 
 export function practiceNotice(): string {
-  return 'Practice listings on this browser. They are not shop records. Sign in after the listing workflow migration is applied to save them to the shop.';
+  return 'Practice listings on this browser. They are not shop records. Sign in to save them to the shop.';
 }
 
 export function formatListingPrice(amount: number): string {

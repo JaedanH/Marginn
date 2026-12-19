@@ -59,3 +59,17 @@ export function readOnlyReason(role: StaffRole): string | null {
   if (role !== 'trustee_readonly') return null;
   return 'Trustee access is read only. Approvals, price changes, exports, delists, and role changes stay with shop staff.';
 }
+
+/**
+ * Donor names and home addresses.
+ * chain_admin and hq_admin file the HMRC claim for the organisation.
+ * A shop manager or volunteer sees donors of their own shop only.
+ * Regional managers, trustees, and volunteers in other shops do not.
+ */
+export function canReadGiftAidDonor(role: string | null, scopeShopId: string | null, donorShopId: string): boolean {
+  if (role === 'hq_admin' || role === 'chain_admin') return true;
+  if ((role === 'volunteer' || role === 'shop_manager') && scopeShopId != null && donorShopId === scopeShopId) {
+    return true;
+  }
+  return false;
+}

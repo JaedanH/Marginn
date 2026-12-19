@@ -14,6 +14,7 @@ import {
   feedCard,
   markSold,
   migrationNotice,
+  practiceNotice,
   needsAttention,
   qcQueue,
   qcRow,
@@ -390,6 +391,11 @@ describe('marketplace export status and retry', () => {
   test('the migration notice names the file and does not claim the live database was changed', () => {
     ok(migrationNotice().includes(LISTING_WORKFLOW_MIGRATION));
     ok(migrationNotice().toLowerCase().includes('not in this database'));
+  });
+
+  test('the practice notice does not tell people to apply the listing workflow migration', () => {
+    ok(!practiceNotice().includes(LISTING_WORKFLOW_MIGRATION));
+    ok(!practiceNotice().toLowerCase().includes('apply migration'));
   });
 
   test('a strategy can be saved on a draft before approval, and only an active listing can be marked sold', () => {

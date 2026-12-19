@@ -4,13 +4,14 @@ import { describe, it } from 'node:test';
 import { assistedDelistReminder } from '../src/listings/assisted.ts';
 import { code128Modules, code128Svg, code128Values } from '../src/listings/code128.ts';
 import { appendDelists, matchChannelSales, planDelists } from '../src/listings/delist.ts';
-import { giftAidClaimValue, hmrcGiftAidCsv, type GiftAidDonor, type GiftAidSale } from '../src/listings/giftAid.ts';
+import { auditInsertPayload } from '../src/listings/auditPayload.ts';
+import { giftAidClaimValue, giftAidForRole, hmrcGiftAidCsv, type GiftAidDonor, type GiftAidSale } from '../src/listings/giftAid.ts';
 import { buildHqReport } from '../src/listings/hq.ts';
 import { labelModel, listingSku, qrSvg } from '../src/listings/labels.ts';
-import { LISTING_PARITY_MIGRATION } from '../src/listings/parityStore.ts';
+import { LISTING_PARITY_MIGRATION, listingShellNotice, parityNotice } from '../src/listings/parityStore.ts';
 import { checkProhibited, publishBlocked } from '../src/listings/prohibited.ts';
 import { nextDrop, previewDrops, resolveFloor, runDueReprices } from '../src/listings/reprice.ts';
-import { can, visibleShops } from '../src/listings/rbac.ts';
+import { can, canReadGiftAidDonor, visibleShops } from '../src/listings/rbac.ts';
 import { needsAttention, sampleWorkflow, type DelistRecord, type WorkflowListing } from '../src/listings/workflow.ts';
 import { runBulkQueue } from '../src/listings/bulk.ts';
 
@@ -195,6 +196,61 @@ describe('Gift Aid HMRC CSV', () => {
     const claim = hmrcGiftAidCsv([{ ...donor, title: 'Madam' }], [sale]);
     assert.equal(claim.csv.trim().split('\n').length, 1);
     assert.match(claim.rejected[0] ?? '', /title/);
+  });
+
+  it('lets HQ and the donor shop read names, and keeps other shops and trustees out', () => {
+    const leeds: GiftAidDonor = { ...donor, id: 'donor-leeds', shopId: 'leeds', lastName: 'Okonkwo', firstName: 'Chidi' };
+    const leedsSale: GiftAidSale = { ...sale, id: 'sale-leeds', donorId: 'donor-leeds', shopId: 'leeds', listingTitle: 'Coat' };
+    assert.equal(canReadGiftAidDonor('hq_admin', 'shop', 'leeds'), true);
+    assert.equal(canReadGiftAidDonor('chain_admin', 'shop', 'leeds'), true);
+    assert.equal(canReadGiftAidDonor('volunteer', 'shop', 'shop'), true);
+    assert.equal(canReadGiftAidDonor('shop_manager', 'shop', 'shop'), true);
+    assert.equal(canReadGiftAidDonor('volunteer', 'shop', 'leeds'), false);
+    assert.equal(canReadGiftAidDonor('trustee_readonly', 'shop', 'shop'), false);
+    assert.equal(canReadGiftAidDonor('regional_manager', 'shop', 'shop'), false);
+
+    const hq = giftAidForRole('hq_admin', 'shop', [donor, leeds], [sale, leedsSale]);
+    const hqClaim = hmrcGiftAidCsv(hq.donors, hq.sales);
+    assert.match(hqClaim.csv, /Patel Jones/);
+    assert.match(hqClaim.csv, /Okonkwo/);
+    assert.equal(hqClaim.rejected.length, 0);
+
+    const volunteer = giftAidForRole('volunteer', 'shop', [donor, leeds], [sale, leedsSale]);
+    const volunteerClaim = hmrcGiftAidCsv(volunteer.donors, volunteer.sales);
+    assert.match(volunteerClaim.csv, /Patel Jones/);
+    assert.doesNotMatch(volunteerClaim.csv, /Okonkwo/);
+    assert.equal(volunteer.donors.length, 1);
+
+    const trustee = giftAidForRole('trustee_readonly', 'shop', [donor, leeds], [sale, leedsSale]);
+    assert.equal(trustee.donors.length, 0);
+    assert.equal(hmrcGiftAidCsv(trustee.donors, trustee.sales).csv.trim().split('\n').length, 1);
+  });
+});
+
+describe('audit insert payload', () => {
+  it('does not send actor name or actor user id for the client to choose', () => {
+    const row = auditInsertPayload({
+      organisationId: '11111111-1111-4111-8111-111111111111',
+      shopId: '22222222-2222-4222-8222-222222222222',
+      action: 'approve',
+      subject: 'Coat',
+      detail: 'Approved and marked active.',
+    });
+    assert.deepEqual(Object.keys(row).sort(), ['action', 'detail', 'organisation_id', 'shop_id', 'subject']);
+    assert.equal('actor_name' in row, false);
+    assert.equal('actor_user_id' in row, false);
+  });
+});
+
+describe('listing notices', () => {
+  it('names the parity migration only when those tables are missing', () => {
+    assert.match(parityNotice('missing'), new RegExp(LISTING_PARITY_MIGRATION));
+    assert.doesNotMatch(parityNotice('practice'), new RegExp(LISTING_PARITY_MIGRATION));
+    assert.doesNotMatch(parityNotice('practice'), /Apply migration/);
+    const practice = listingShellNotice({ source: 'local', notice: 'Practice listings on this browser.', tablesMissing: false });
+    assert.doesNotMatch(practice ?? '', new RegExp(LISTING_PARITY_MIGRATION));
+    const missing = listingShellNotice({ source: 'local', notice: 'Tables missing.', tablesMissing: true });
+    assert.match(missing ?? '', new RegExp(LISTING_PARITY_MIGRATION));
   });
 });
 

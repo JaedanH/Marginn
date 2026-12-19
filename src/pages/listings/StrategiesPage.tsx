@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import CharityShell from '../charity/CharityShell';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
-import { parityNotice } from '../../listings/parityStore';
+import { listingShellNotice } from '../../listings/parityStore';
 import { strategySummary, type StrategyKind } from '../../listings/workflow';
 import RepricePanel from './RepricePanel';
 
@@ -79,7 +79,7 @@ export default function StrategiesPage() {
   };
 
   return (
-    <CharityShell notice={workflow.source === 'remote' ? workflow.notice : `${workflow.notice ?? ''} ${parityNotice('practice')}`.trim()}>
+    <CharityShell notice={listingShellNotice(workflow)}>
       <div className="mx-auto max-w-lg space-y-4" data-testid="strategies">
         <Link to="/shop" className="text-sm font-semibold text-[#1a3d2b]">Shop</Link>
         <div>

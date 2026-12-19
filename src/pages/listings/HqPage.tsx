@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import CharityShell from '../charity/CharityShell';
-import { giftAidClaimValue, hmrcGiftAidCsv } from '../../listings/giftAid';
+import { useCharityWorkspace } from '../../charity/useCharityWorkspace';
+import { writeAuditLog } from '../../listings/auditLog';
+import { giftAidClaimValue, giftAidForRole, hmrcGiftAidCsv } from '../../listings/giftAid';
 import { buildHqReport, hqComparisonCsv, practiceShops } from '../../listings/hq';
-import { loadAudit, loadGiftAid, loadRoster, parityNotice, recordAudit, saveRoster, type AuditEvent } from '../../listings/parityStore';
-import { can, readOnlyReason, ROLE_LABEL, type StaffRole } from '../../listings/rbac';
+import { listingShellNotice, loadAudit, loadGiftAid, loadRoster, recordAudit, saveRoster, type AuditEvent } from '../../listings/parityStore';
+import { can, canReadGiftAidDonor, readOnlyReason, ROLE_LABEL, type StaffRole } from '../../listings/rbac';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
 import { useStaffRole } from '../../listings/useStaffRole';
 
@@ -24,7 +26,9 @@ function download(filename: string, text: string) {
 
 export default function HqPage() {
   const workflow = useListingWorkflow();
+  const workspace = useCharityWorkspace();
   const staff = useStaffRole();
+  const readerRole = workflow.source === 'remote' && workspace.role ? workspace.role : staff.role;
   const shops = practiceShops(workflow.shopId);
   const [region, setRegion] = useState('all');
   const [shopId, setShopId] = useState('all');
@@ -47,12 +51,19 @@ export default function HqPage() {
     { region, shopId, from, to },
   );
   const regions = ['all', ...new Set(visible.map((shop) => shop.region))];
-  const claim = hmrcGiftAidCsv(gift.donors, gift.sales.filter((sale) => visible.some((shop) => shop.id === sale.shopId)));
+  const giftForRole = giftAidForRole(
+    readerRole,
+    workflow.shopId,
+    gift.donors,
+    gift.sales.filter((sale) => visible.some((shop) => shop.id === sale.shopId)),
+  );
+  const claim = hmrcGiftAidCsv(giftForRole.donors, giftForRole.sales);
+  const canExportGiftAid = giftForRole.donors.length > 0 || readerRole === 'hq_admin' || readerRole === 'chain_admin';
   const filteredAudit = audit.filter((row) => {
     const haystack = `${row.actor} ${row.action} ${row.subject} ${row.detail}`.toLowerCase();
     return haystack.includes(query.trim().toLowerCase());
   });
-  const banner = workflow.source === 'remote' ? workflow.notice : `${workflow.notice ?? ''} ${parityNotice('practice')}`.trim();
+  const banner = listingShellNotice(workflow);
 
   const changeRole = (id: string, role: StaffRole) => {
     if (!can(staff.role, 'change_role')) {
@@ -73,6 +84,15 @@ export default function HqPage() {
       detail: `Role set to ${ROLE_LABEL[role]}.`,
       shopId: row.shopId,
     });
+    if (workflow.source === 'remote') {
+      void writeAuditLog({
+        organisationId: workflow.organisationId,
+        shopId: row.shopId,
+        action: 'role_change',
+        subject: row.name,
+        detail: `Role set to ${ROLE_LABEL[role]}.`,
+      });
+    }
     setAudit(events);
     setRoleNote(`${row.name} is now ${ROLE_LABEL[role]}.`);
   };
@@ -178,11 +198,12 @@ export default function HqPage() {
           <ul className="mt-3 space-y-2 text-sm">
             {gift.sales.filter((sale) => visible.some((shop) => shop.id === sale.shopId)).map((sale) => {
               const donor = gift.donors.find((row) => row.id === sale.donorId);
+              const showDonor = donor != null && canReadGiftAidDonor(readerRole, workflow.shopId, donor.shopId);
               return (
                 <li key={sale.id} className="rounded-2xl border border-[#d0e5d8] p-3">
                   <p className="font-semibold text-[#122b1e]">{sale.listingTitle}</p>
                   <p className="text-stone-600">
-                    {donor ? `${donor.firstName} ${donor.lastName}` : 'No donor'} · {money(sale.netProceedsGbp)} · Gift Aid {money(giftAidClaimValue(sale.netProceedsGbp))} · {sale.notified ? 'Donor told' : 'Donor not told'}
+                    {showDonor && donor ? `${donor.firstName} ${donor.lastName}` : 'Donor details stay with that shop and HQ'} · {money(sale.netProceedsGbp)} · Gift Aid {money(giftAidClaimValue(sale.netProceedsGbp))} · {sale.notified ? 'Donor told' : 'Donor not told'}
                   </p>
                 </li>
               );
@@ -197,11 +218,14 @@ export default function HqPage() {
             type="button"
             className="btn-primary mt-4 w-full"
             data-testid="gift-aid-export"
-            disabled={!staff.allowed('download_report')}
+            disabled={!staff.allowed('download_report') || !canExportGiftAid}
             onClick={() => download('hmrc-gift-aid-claim.csv', claim.csv)}
           >
             HMRC Gift Aid claim CSV
           </button>
+          {!canExportGiftAid && (
+            <p className="mt-2 text-sm text-stone-600">Donor names and addresses are limited to that shop’s staff and HQ.</p>
+          )}
         </section>
 
         <section id="roles" className="scroll-mt-28 rounded-[24px] bg-white p-4 shadow-card">
