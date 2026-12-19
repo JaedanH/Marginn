@@ -86,7 +86,9 @@ export async function ensureScanPersisted(opts: {
     user_id: userId,
     brand_name: result.brand || 'Unknown Brand',
     brand_confidence: Number(ai.brand_confidence) || 0,
-    item_type_bucket: String(ai.item_type_bucket ?? 'MED'),
+    item_type_bucket: ['HIGH', 'MED', 'LOW'].includes(String(ai.item_type_bucket ?? 'MED').toUpperCase())
+      ? String(ai.item_type_bucket ?? 'MED').toUpperCase()
+      : 'MED',
     condition_grade: String(ai.condition_grade ?? 'GOOD'),
     trend_score: Number(ai.trend_score) || 5,
     buy_price_gbp: buyPriceNum > 0 ? buyPriceNum : null,

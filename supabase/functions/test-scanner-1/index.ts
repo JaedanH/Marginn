@@ -46,7 +46,7 @@ import {
   whitelistPriceBand,
   type WhitelistRow,
 } from "./pricingMath.ts";
-import { buildFastSearchQuery, itemTypeFromText, needsSecondPass, normaliseCondition, normaliseItemBucket } from "./query.ts";
+import { buildFastSearchQuery, itemTypeFromText, needsSecondPass, normaliseCondition, normaliseItemBucket, primaryItemType } from "./query.ts";
 import { scanQuotaBlock } from "./quota.ts";
 import { bearerToken, prewarmJwks, verifyJwtLocally } from "./jwtLocal.ts";
 import { downscaleScanImage } from "./imagePrep.ts";
@@ -72,8 +72,8 @@ const SECOND_PASS_TIMEOUT_MS = 1200;
 const SERVER_MAX_LONG_EDGE = 1024;
 const IDENTIFY_LONG_EDGE = 512;
 const RETRY_LONG_EDGE = 768;
-const VISION_OCR_TIMEOUT_MS = 900;
-const EBAY_TIMEOUT_MS = 1400;
+const VISION_OCR_TIMEOUT_MS = 1800;
+const EBAY_TIMEOUT_MS = 2200;
 const BODY_KEYS = [
   "imageBase64",
   "image_base64",
@@ -101,6 +101,7 @@ type Listing = {
   listing_url: string;
   days_ago: number | null;
   relevance_score: number;
+  condition?: string;
 };
 
 let cacheTableWarningLogged = false;
@@ -543,6 +544,7 @@ async function searchEbayBrowse(keywords: string, brand: string, itemType: strin
       listing_url: String(item.itemWebUrl ?? ""),
       days_ago: null,
       relevance_score: relevance,
+      condition: String(item.condition ?? ""),
     });
   }
   listings.sort((a, b) => b.relevance_score - a.relevance_score);
@@ -583,6 +585,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
   const started = Date.now();
   let admin: SupabaseClient | null = null;
   let userId: string | null = null;
+  let quotaHeld = false;
 
   try {
     let raw: Record<string, unknown>;
@@ -645,7 +648,9 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
 
     const gateStarted = Date.now();
     const gatePromise = (async () => {
-      if (!admin || dryRun) return { limited: null as Response | null, quotaMessage: null as string | null, ms: 0 };
+      if (!admin || dryRun) {
+        return { limited: null as Response | null, quotaMessage: null as string | null, quotaCounted: false, ms: 0 };
+      }
       const [{ data: profile }, ] = await Promise.all([
         admin.from("profiles").select("plan, scans_limit, token_balance").eq("id", userId).maybeSingle(),
       ]);
@@ -655,9 +660,21 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         functionSlug: RATE_LIMIT_SLUG_ANALYSE_ITEM,
         req,
       });
+      if (limited) {
+        return { limited, quotaMessage: null as string | null, quotaCounted: false, ms: Date.now() - gateStarted };
+      }
+      const blocked = scanQuotaBlock(profile);
+      if (blocked) {
+        return { limited: null, quotaMessage: blocked, quotaCounted: false, ms: Date.now() - gateStarted };
+      }
+      if (charityFloor) {
+        return { limited: null, quotaMessage: null, quotaCounted: false, ms: Date.now() - gateStarted };
+      }
+      const consumed = await consumeScanQuota(admin, userId!);
       return {
-        limited,
-        quotaMessage: scanQuotaBlock(profile),
+        limited: null,
+        quotaMessage: consumed.ok ? null : consumed.message,
+        quotaCounted: consumed.ok && consumed.counted,
         ms: Date.now() - gateStarted,
       };
     })();
@@ -721,6 +738,8 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     if (gate.quotaMessage) {
       return jsonResponse(req, { error: gate.quotaMessage, message: gate.quotaMessage }, 402);
     }
+    const quotaCounted = gate.quotaCounted === true;
+    quotaHeld = quotaCounted;
 
     const sha = finger.sha;
     if (admin && !bypassCache && sha) {
@@ -744,6 +763,8 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           identification_from_cache: true,
           fingerprint_from_cache: true,
           scanner: SCANNER_ID,
+          quota_counted: quotaCounted,
+          scanPersist: { ok: true, skipped: true, reason: "deferred" },
           timings_ms: {
             auth: authMs,
             prep: prepMs,
@@ -753,6 +774,23 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
             cache: true,
           },
         };
+        if (admin && !dryRun && !charityFloor) {
+          schedule(persistScan({
+            admin,
+            userId: userId!,
+            scanId: String(payload.scanId),
+            ai: (payload.ai as Record<string, unknown>) ?? {},
+            brandName: String((payload.ai as Record<string, unknown> | undefined)?.brand_name ?? "Unknown"),
+            condition: normaliseCondition((payload.ai as Record<string, unknown> | undefined)?.condition_grade),
+            margin: (payload.margin as ReturnType<typeof buildMargin>) ?? buildMargin(Number(payload.resale_price ?? 0) || 1, 0),
+            decision: String(payload.decision ?? "MAYBE"),
+            fingerprint: String(payload.fingerprint ?? ""),
+            full: payload,
+            sha,
+            phash: phash ?? "",
+            listings: [],
+          }));
+        }
         if (streamWanted) {
           return ndjson(req, [
             { event: "analysis", data: { ai: payload.ai, searchQuery: payload.searchQuery, scanId: payload.scanId } },
@@ -766,7 +804,10 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     const modelRaw = identified.ai;
     const identifyMsMeasured = Date.now() - identifyStarted;
 
-    const ocrHit = brandFromOcrText(`${ocr.text}\n${String(modelRaw.visible_text ?? "")}`, catalogue);
+    const ocrHit = brandFromOcrText(
+      `${ocr.text}\n${ocr.logoBrand}\n${String(modelRaw.visible_text ?? "")}`,
+      catalogue,
+    );
     let merged = mergeBrandEvidence({
       modelBrand: String(modelRaw.brand_name ?? ""),
       modelConfidence: readConfidence(modelRaw.brand_confidence),
@@ -784,7 +825,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       condition_grade: normaliseCondition(modelRaw.condition_grade),
       item_type_bucket: normaliseItemBucket(modelRaw.item_type_bucket),
       colour: String(modelRaw.colour ?? ""),
-      item_type: String(modelRaw.item_type ?? ""),
+      item_type: primaryItemType(String(modelRaw.item_type ?? "")),
       product_line: String(modelRaw.product_line ?? ""),
       material: String(modelRaw.material ?? ""),
     };
@@ -832,6 +873,8 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           brand_name: merged.brand || "Unknown",
           brand_confidence: merged.confidence,
           condition_grade: normaliseCondition(retry.condition_grade ?? ai.condition_grade),
+          item_type_bucket: normaliseItemBucket(retry.item_type_bucket ?? ai.item_type_bucket),
+          item_type: primaryItemType(String(retry.item_type ?? ai.item_type ?? "")),
         };
         brandTrusted = Boolean(merged.brand) && merged.brand.toLowerCase() !== "unknown";
         searchQuery = buildFastSearchQuery({
@@ -913,9 +956,9 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       const baseline = Number(brandData?.baseline_resale_gbp ?? 40) || 40;
       const band = whitelistPriceBand(((whitelist as { data: WhitelistRow[] | null }).data ?? []), itemType);
       const condition = normaliseCondition(ai.condition_grade);
-      const relevantPrices = relevantBrowsePrices(browse.listings, brandName, itemType);
+      const relevantPrices = relevantBrowsePrices(browse.listings, brandName, itemType, condition);
       const pricedResale = resolveFastResale({
-        browsePrices: relevantPrices.length > 0 ? relevantPrices : browse.prices,
+        browsePrices: relevantPrices.length > 0 ? relevantPrices : relevantBrowsePrices(browse.listings, brandName, itemType, "HEAVY_WEAR"),
         browseTotal: browse.total,
         whitelistMedian: band.median,
         whitelistCount: band.count,
@@ -988,8 +1031,9 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         scanPersist: { ok: false, skipped: true, reason: dryRun || charityFloor ? "dry_run" : "deferred" },
         scraped_at: new Date().toISOString(),
         used_fallback_resale: !pricedResale.usedLiveEbay,
-        price_extraction_method: "browse_api",
-        price_extraction_methods: { ebay: "browse_api" },
+        price_extraction_method: pricedResale.source,
+        price_extraction_methods: { ebay: pricedResale.source },
+        quota_counted: quotaCounted,
         sold_comp_previews: browse.listings.slice(0, 3).map((listing, i) => ({
           id: `fast-preview-${scanId.slice(0, 8)}-${i}`,
           scan_id: scanId,
@@ -1041,7 +1085,8 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       };
 
       if (admin && !dryRun && !charityFloor) {
-        const persist = await persistScan({
+        full.scanPersist = { ok: true, skipped: true, reason: "deferred" };
+        schedule(persistScan({
           admin,
           userId: userId!,
           scanId,
@@ -1051,15 +1096,11 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           margin,
           decision,
           fingerprint,
-          full,
+          full: { ...full },
           sha,
           phash,
           listings: browse.listings,
-        });
-        full.scanPersist = persist.ok
-          ? { ok: true }
-          : { ok: false, error: "error" in persist ? persist.error : { code: "insert", message: "insert failed" } };
-        full.share_token = persist.ok ? persist.share_token : null;
+        }));
       }
       return full;
     };
@@ -1081,6 +1122,10 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
               status: 500,
             });
             if (admin) await recordScanFailureStreak(admin, userId);
+            if (admin && quotaHeld && userId) {
+              await refundScanQuota(admin, userId);
+              quotaHeld = false;
+            }
           } finally {
             controller.close();
           }
@@ -1093,6 +1138,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
   } catch (err) {
     console.error("test-scanner-1:", err instanceof Error ? err.message : "unknown");
     if (admin) await recordScanFailureStreak(admin, userId);
+    if (admin && quotaHeld && userId) await refundScanQuota(admin, userId);
     return jsonResponse(req, { error: "Scan failed", message: "Internal server error" }, 500);
   }
 }));
@@ -1143,7 +1189,7 @@ async function persistScan(args: {
     decision: args.decision,
     fingerprint: args.fingerprint,
   });
-  if (error) {
+  if (error && error.code !== "23505") {
     console.warn("fast scans insert:", error.message);
     return { ok: false as const, error: { code: String(error.code ?? "insert"), message: error.message } };
   }
@@ -1179,6 +1225,31 @@ async function persistScan(args: {
   return { ok: true as const, share_token: null };
 }
 
+async function consumeScanQuota(
+  admin: SupabaseClient,
+  userId: string,
+): Promise<{ ok: boolean; counted: boolean; message: string | null }> {
+  const { data, error } = await admin.rpc("consume_scan_quota", { p_user_id: userId });
+  if (!error) {
+    const message = String(data ?? "ok");
+    if (message === "ok") return { ok: true, counted: true, message: null };
+    return { ok: false, counted: false, message };
+  }
+  console.warn("consume_scan_quota unavailable:", error.message);
+  const { data: profile } = await admin
+    .from("profiles")
+    .select("plan, scans_limit, token_balance")
+    .eq("id", userId)
+    .maybeSingle();
+  const blocked = scanQuotaBlock(profile);
+  return { ok: !blocked, counted: false, message: blocked };
+}
+
+async function refundScanQuota(admin: SupabaseClient, userId: string) {
+  const { error } = await admin.rpc("refund_scan_quota", { p_user_id: userId });
+  if (error) console.warn("refund_scan_quota:", error.message);
+}
+
 async function lookupPrices(query: string, brand: string, itemType: string) {
   const admin = getAdmin();
   return Promise.all([
@@ -1204,7 +1275,7 @@ async function cachedWhitelist(admin: SupabaseClient, brand: string) {
   const hit = whitelistMemory.get(key);
   if (hit && Date.now() - hit.at < 10 * 60_000) return { data: hit.rows };
   const result = await admin.from("item_whitelist")
-    .select("brand, item_type, listing_title, price, platform, image_url, listing_url")
+    .select("brand, item_type, listing_title, price, platform, image_url, listing_url, date_sold, condition")
     .ilike("brand", brand)
     .limit(80);
   if (!result.error && Array.isArray(result.data)) {

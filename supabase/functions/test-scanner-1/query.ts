@@ -77,6 +77,55 @@ export function normaliseItemBucket(raw: unknown): "HIGH" | "MED" | "LOW" {
   return "MED";
 }
 
+const TYPE_PRIORITY = [
+  "casserole dish",
+  "casserole",
+  "jacket",
+  "blazer",
+  "coat",
+  "dress",
+  "jeans",
+  "hoodie",
+  "jumper",
+  "trainers",
+  "boots",
+  "shirt",
+  "skirt",
+  "trousers",
+  "bag",
+  "mug",
+  "plate",
+];
+
+/** Keep one resale item type. "blazer dress jacket" becomes jacket. */
+export function primaryItemType(raw: string): string {
+  const text = raw.trim().toLowerCase();
+  if (!text) return "";
+  const hits = TYPE_PRIORITY.filter((type) => new RegExp(`\\b${type}\\b`).test(text));
+  if (hits.length === 0) return raw.trim();
+  if (hits.includes("jacket")) return "jacket";
+  if (hits.includes("blazer") && hits.includes("dress") && hits.length === 2) return "dress";
+  if (hits.includes("blazer")) return "blazer";
+  if (hits.includes("casserole dish") || hits.includes("casserole")) return "casserole dish";
+  return hits[hits.length - 1] ?? raw.trim();
+}
+
+const OTHER_TYPE_WORDS = new Set(TYPE_PRIORITY.flatMap((type) => type.split(" ")));
+
+/** Drop extra garment nouns so the query keeps one item type. */
+export function keepOneItemType(query: string, itemType: string): string {
+  const keep = new Set(itemType.trim().toLowerCase().split(/\s+/).filter(Boolean));
+  return query
+    .split(/\s+/)
+    .filter((word) => {
+      const key = word.toLowerCase();
+      if (!OTHER_TYPE_WORDS.has(key)) return true;
+      return keep.has(key);
+    })
+    .join(" ")
+    .trim();
+}
+
 export function queryTokens(query: string): string[] {
   return query
     .toLowerCase()
@@ -185,17 +234,18 @@ export function buildFastSearchQuery(input: {
   modelQuery?: string;
 }): string {
   const brand = detectedBrand(input.brand);
+  const itemType = primaryItemType(input.itemType);
   const parts: string[] = [];
   if (brand) {
     pushUnique(parts, brand);
     pushUnique(parts, input.productLine);
-    pushUnique(parts, input.itemType);
+    pushUnique(parts, itemType);
     pushUnique(parts, input.colour);
   } else {
     pushUnique(parts, input.colour);
     pushUnique(parts, input.productLine);
     for (const token of materialTokens(input.material)) pushUnique(parts, token);
-    pushUnique(parts, input.itemType);
+    pushUnique(parts, itemType);
   }
   if (brand) {
     for (const token of materialTokens(input.material)) pushUnique(parts, token);
@@ -210,17 +260,17 @@ export function buildFastSearchQuery(input: {
   if (brand && !queryContainsBrand(query, brand)) {
     query = `${brand} ${query}`.trim();
   }
-  if (input.itemType && !query.toLowerCase().includes(input.itemType.trim().toLowerCase().split(/\s+/).pop() ?? "")) {
-    query = `${query} ${input.itemType}`.trim();
+  if (itemType && !query.toLowerCase().includes(itemType.trim().toLowerCase().split(/\s+/).pop() ?? "")) {
+    query = `${query} ${itemType}`.trim();
   }
   if (input.productLine && !query.toLowerCase().includes(input.productLine.trim().toLowerCase())) {
     query = `${brand} ${input.productLine} ${query}`.trim();
   }
   query = query.replace(/\bunknown\b/gi, " ");
   if (isWeakSearchQuery(query)) {
-    query = [brand, input.productLine, input.itemType || "clothing"].filter(Boolean).join(" ");
+    query = [brand, input.productLine, itemType || "clothing"].filter(Boolean).join(" ");
   }
-  return cleanSearchQuery(query, brand, input.itemType, input.productLine);
+  return keepOneItemType(cleanSearchQuery(query, brand, itemType, input.productLine), itemType);
 }
 
 const ITEM_TYPE_HINTS = [

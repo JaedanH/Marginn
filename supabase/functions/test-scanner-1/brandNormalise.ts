@@ -42,6 +42,9 @@ export const BRAND_ALIASES: Record<string, string> = {
   zara: "Zara",
   pyrex: "Pyrex",
   denby: "Denby",
+  primark: "Primark",
+  "polo ralph lauren": "Ralph Lauren",
+  "polo ralph": "Ralph Lauren",
 };
 
 const LEGAL_SUFFIX =
@@ -137,9 +140,7 @@ export function mergeBrandEvidence(input: {
   const ocr = canonicalBrand(input.ocrBrand, catalogue);
   const model = canonicalBrand(input.modelBrand, catalogue);
 
-  if (logo && input.logoConfidence >= 0.7) {
-    return { brand: logo, confidence: Math.max(input.logoConfidence, 0.86), source: "logo" };
-  }
+  // Label text wins when it names a brand. A weaker logo guess must not drop Primark or similar OCR hits.
   if (ocr && input.ocrConfidence >= 0.8) {
     const modelAgrees = model && model.toLowerCase() === ocr.toLowerCase();
     return {
@@ -147,6 +148,9 @@ export function mergeBrandEvidence(input: {
       confidence: modelAgrees ? Math.max(input.modelConfidence, input.ocrConfidence) : input.ocrConfidence,
       source: "ocr",
     };
+  }
+  if (logo && input.logoConfidence >= 0.7) {
+    return { brand: logo, confidence: Math.max(input.logoConfidence, 0.86), source: "logo" };
   }
   if (model && model.toLowerCase() !== "unknown") {
     return { brand: model, confidence: input.modelConfidence, source: "model" };

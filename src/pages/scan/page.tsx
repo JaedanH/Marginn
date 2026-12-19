@@ -1567,7 +1567,8 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
       // ─────────────────────────────────────────────────────────────────────
 
       // ── Decrement scan count for limited-plan users ───────────────────────
-      if (persistOk) {
+      const quotaCounted = (responseData as { quota_counted?: boolean }).quota_counted === true;
+      if (persistOk && !quotaCounted) {
         try {
           await decrementScan();
         } catch (decrementErr) {

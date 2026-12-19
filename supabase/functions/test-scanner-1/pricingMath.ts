@@ -22,13 +22,16 @@ export function median(values: number[]): number {
   return nums.length % 2 !== 0 ? nums[mid]! : Math.round((nums[mid - 1]! + nums[mid]!) / 2);
 }
 
+/** Same two-pass average trim as classic `filterOutliers`. */
 export function filterOutlierPrices(prices: number[]): number[] {
-  const valid = prices.filter((p) => Number.isFinite(p) && p > 0.5 && p < 5000);
-  if (valid.length <= 2) return valid;
-  const sorted = [...valid].sort((a, b) => a - b);
-  const mid = median(sorted);
-  const kept = sorted.filter((p) => p >= mid * 0.25 && p <= mid * 2.5);
-  return kept.length > 0 ? kept : sorted;
+  const floored = prices.filter((p) => Number.isFinite(p) && p >= 2 && p < 5000);
+  if (floored.length <= 1) return floored;
+  const rawAvg = floored.reduce((a, b) => a + b, 0) / floored.length;
+  const firstPass = floored.filter((p) => p >= rawAvg * 0.2 && p <= rawAvg * 3);
+  if (firstPass.length === 0) return floored;
+  const cleanAvg = firstPass.reduce((a, b) => a + b, 0) / firstPass.length;
+  const secondPass = firstPass.filter((p) => p >= cleanAvg * 0.25 && p <= cleanAvg * 2.5);
+  return secondPass.length > 0 ? secondPass : firstPass;
 }
 
 export interface WhitelistRow {
@@ -39,6 +42,8 @@ export interface WhitelistRow {
   platform?: string | null;
   image_url?: string | null;
   listing_url?: string | null;
+  date_sold?: string | null;
+  condition?: string | null;
 }
 
 export function whitelistPriceBand(
@@ -47,6 +52,7 @@ export function whitelistPriceBand(
 ): { median: number; count: number; prices: number[] } {
   const type = itemType.trim().toLowerCase();
   const prices: number[] = [];
+  const sold: number[] = [];
   for (const row of rows) {
     const price = Number(row.price);
     if (!Number.isFinite(price) || price <= 0) continue;
@@ -56,8 +62,9 @@ export function whitelistPriceBand(
       if (!rowType.includes(type) && !type.includes(rowType) && !title.includes(type)) continue;
     }
     prices.push(price);
+    if (row.date_sold) sold.push(price);
   }
-  const cleaned = filterOutlierPrices(prices);
+  const cleaned = filterOutlierPrices(sold.length >= 5 ? sold : prices);
   return { median: median(cleaned), count: cleaned.length, prices: cleaned };
 }
 
@@ -65,7 +72,65 @@ const BRAND_TITLE_ALIASES: Record<string, string[]> = {
   "ralph lauren": ["ralph lauren", "polo ralph"],
   "levi's": ["levi's", "levis", "levi"],
   "le creuset": ["le creuset", "creuset"],
+  primark: ["primark"],
 };
+
+const TYPE_ALIASES: Record<string, string[]> = {
+  jacket: ["jacket", "coat", "blazer", "parka"],
+  blazer: ["blazer", "jacket"],
+  coat: ["coat", "jacket"],
+  dress: ["dress"],
+  casserole: ["casserole", "dutch oven", "cocotte"],
+  "polo shirt": ["polo"],
+  shirt: ["shirt", "polo"],
+};
+
+const CONDITION_TERMS: Record<string, string[]> = {
+  LIKE_NEW: ["like new", "bnwt", "brand new", "new with tags", "unworn", "mint"],
+  GOOD: ["good", "excellent", "vgc", "very good"],
+  LIGHT_WEAR: ["light wear", "lightly worn"],
+  FADED: ["faded", "fade"],
+  CRACKED_LOGO: ["cracked logo", "peeling logo"],
+  STAINS: ["stain", "stained"],
+  HEAVY_WEAR: ["heavy wear", "well worn", "damaged", "hole", "rip", "fault"],
+};
+
+function brandTokensMatch(title: string, brand: string): boolean {
+  return listingMatchesBrand(title, brand);
+}
+
+function typeMatches(title: string, itemType: string): boolean {
+  const type = itemType.trim().toLowerCase();
+  if (!type || type === "unknown") return true;
+  const hay = title.toLowerCase();
+  if (hay.includes(type)) return true;
+  const aliases = TYPE_ALIASES[type] ?? TYPE_ALIASES[type.split(/\s+/).pop() ?? ""] ?? [];
+  return aliases.some((alias) => hay.includes(alias));
+}
+
+function conditionFits(title: string, condition: string | undefined, grade: string): boolean {
+  const hay = `${title} ${condition ?? ""}`.toLowerCase();
+  const heavy = CONDITION_TERMS.HEAVY_WEAR ?? [];
+  if ((grade === "LIKE_NEW" || grade === "GOOD") && heavy.some((term) => hay.includes(term))) {
+    return false;
+  }
+  return true;
+}
+
+export function listingRelevance(
+  title: string,
+  brand: string,
+  itemType: string,
+  conditionGrade: string,
+  listingCondition?: string,
+): number {
+  let score = 0;
+  if (!brand || brand.toLowerCase() === "unknown") score += 0.4;
+  else if (brandTokensMatch(title, brand)) score += 0.45;
+  if (typeMatches(title, itemType)) score += 0.35;
+  if (conditionFits(title, listingCondition, conditionGrade)) score += 0.2;
+  return score;
+}
 
 export function listingMatchesBrand(title: string, brand: string): boolean {
   const hay = title.toLowerCase();
@@ -75,19 +140,33 @@ export function listingMatchesBrand(title: string, brand: string): boolean {
   return aliases.some((alias) => hay.includes(alias));
 }
 
+/**
+ * Classic comparable gate: brand, item type, and condition, then outlier trim.
+ * Browse API rows are active asking prices. Sold whitelist rows are preferred earlier.
+ */
 export function relevantBrowsePrices(
-  listings: Array<{ title: string; price: number }>,
+  listings: Array<{ title: string; price: number; condition?: string }>,
   brand: string,
   itemType: string,
+  conditionGrade = "GOOD",
 ): number[] {
-  const typeNoun = itemType.trim().toLowerCase().split(/\s+/).pop() ?? "";
-  const matched = listings.filter((listing) => {
-    if (!listingMatchesBrand(listing.title, brand)) return false;
-    if (!typeNoun || typeNoun.length < 3) return true;
-    return listing.title.toLowerCase().includes(typeNoun) || listingMatchesBrand(listing.title, brand);
+  const trustedBrand = brand.trim() && brand.trim().toLowerCase() !== "unknown";
+  const relevant = listings.filter((listing) => {
+    if (trustedBrand && !listingMatchesBrand(listing.title, brand)) return false;
+    if (!typeMatches(listing.title, itemType) && trustedBrand) return false;
+    return conditionFits(listing.title, listing.condition, conditionGrade);
   });
-  const pool = matched.length >= 3 ? matched : listings.filter((listing) => listingMatchesBrand(listing.title, brand));
-  return filterOutlierPrices((pool.length > 0 ? pool : listings).map((listing) => listing.price));
+  const scored = listings.filter((listing) =>
+    listingRelevance(listing.title, brand, itemType, conditionGrade, listing.condition) >= 0.55
+  );
+  const pool = scored.length >= 3
+    ? scored
+    : relevant.length >= 3
+    ? relevant
+    : trustedBrand
+    ? listings.filter((listing) => listingMatchesBrand(listing.title, brand) && conditionFits(listing.title, listing.condition, conditionGrade))
+    : listings;
+  return filterOutlierPrices(pool.map((listing) => listing.price));
 }
 
 export function resolveFastResale(input: {
@@ -100,9 +179,10 @@ export function resolveFastResale(input: {
 }): { resaleGbp: number; usedLiveEbay: boolean; compCount: number; source: string } {
   const browse = filterOutlierPrices(input.browsePrices);
   const browseMedian = median(browse);
-  const compCount = Math.max(browse.length, input.browseTotal, 0);
-  if (browseMedian > 0 && compCount >= MIN_EBAY_COMPS_FOR_DISPLAY) {
-    return { resaleGbp: Math.max(1, Math.round(browseMedian)), usedLiveEbay: true, compCount, source: "browse_api" };
+  // Count the listings that survived relevance and outlier trim. eBay's raw total is not a sold-comp count.
+  const compCount = browse.length;
+  if (browseMedian > 0 && (compCount >= 3 || input.browseTotal >= MIN_EBAY_COMPS_FOR_DISPLAY)) {
+    return { resaleGbp: Math.max(1, Math.round(browseMedian)), usedLiveEbay: true, compCount: Math.max(compCount, input.browseTotal), source: "browse_api_active" };
   }
   if (input.whitelistMedian > 0 && input.whitelistCount >= 5) {
     const blended = browseMedian > 0
@@ -116,7 +196,7 @@ export function resolveFastResale(input: {
     };
   }
   if (browseMedian > 0) {
-    return { resaleGbp: Math.max(1, Math.round(browseMedian)), usedLiveEbay: true, compCount, source: "browse_api" };
+    return { resaleGbp: Math.max(1, Math.round(browseMedian)), usedLiveEbay: true, compCount, source: "browse_api_active" };
   }
   const mult = CONDITION_MULTIPLIER[input.conditionGrade] ?? 0.7;
   const fallback = Math.max(15, Math.round((input.brandBaseline || 40) * mult));

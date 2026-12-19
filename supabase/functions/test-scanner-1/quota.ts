@@ -17,3 +17,10 @@ export function scanQuotaBlock(profile: QuotaProfile | null): string | null {
   if (Number(profile.scans_limit ?? 0) <= 0) return "Scan limit reached";
   return null;
 }
+
+export function quotaPlanKind(plan: string | null | undefined): "unlimited" | "drop_in" | "limited" {
+  const value = String(plan ?? "free").trim().toLowerCase();
+  if (value === "trader" || value === "pro") return "unlimited";
+  if (value === "drop_in" || value === "drop-in") return "drop_in";
+  return "limited";
+}

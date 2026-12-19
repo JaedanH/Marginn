@@ -5,8 +5,9 @@ import path from "node:path";
 import { brandFromOcrText, canonicalBrand, mergeBrandEvidence } from "../supabase/functions/test-scanner-1/brandNormalise.ts";
 import { averageHashFromGray8x8, hammingDistanceHex, normalisePhash } from "../supabase/functions/test-scanner-1/phash.ts";
 import { relevantBrowsePrices, resolveFastResale, whitelistPriceBand } from "../supabase/functions/test-scanner-1/pricingMath.ts";
-import { buildFastSearchQuery, isWeakSearchQuery, itemTypeFromText, needsSecondPass, normaliseItemBucket } from "../supabase/functions/test-scanner-1/query.ts";
-import { scanQuotaBlock } from "../supabase/functions/test-scanner-1/quota.ts";
+import { IDENTIFY_PROMPT } from "../supabase/functions/test-scanner-1/identifySchema.ts";
+import { buildFastSearchQuery, isWeakSearchQuery, itemTypeFromText, needsSecondPass, normaliseItemBucket, primaryItemType } from "../supabase/functions/test-scanner-1/query.ts";
+import { quotaPlanKind, scanQuotaBlock } from "../supabase/functions/test-scanner-1/quota.ts";
 import { averageHashFromRgba } from "../src/lib/perceptualHash.ts";
 
 describe("fast scanner query", () => {
@@ -84,6 +85,28 @@ describe("fast scanner query", () => {
     equal(normaliseItemBucket("high"), "HIGH");
     equal(normaliseItemBucket("LOW"), "LOW");
     equal(normaliseItemBucket(""), "MED");
+    equal(normaliseItemBucket("MED"), "MED");
+  });
+
+  test("tells the model that item_type_bucket is HIGH, MED or LOW", () => {
+    ok(IDENTIFY_PROMPT.includes("item_type_bucket must be one of: HIGH, MED, LOW"));
+    ok(IDENTIFY_PROMPT.includes("Never put the item type in item_type_bucket"));
+  });
+
+  test("keeps one item type when the model mixes garment names", () => {
+    equal(primaryItemType("blazer dress jacket"), "jacket");
+    const query = buildFastSearchQuery({
+      brand: "Reiss",
+      brandTrusted: true,
+      productLine: "",
+      itemType: "blazer dress jacket",
+      colour: "black",
+      material: "",
+      modelQuery: "Reiss blazer dress jacket",
+    });
+    ok(query.toLowerCase().includes("jacket"));
+    ok(!query.toLowerCase().includes("dress"));
+    ok(!query.toLowerCase().includes("blazer"));
   });
 
   test("unbranded queries never start with Unknown", () => {
@@ -188,6 +211,7 @@ describe("fast scanner brand cues", () => {
     equal(brandFromOcrText("NEXT UK size 12").brand, "Next");
     equal(brandFromOcrText("MAKITA 18V").brand, "Makita");
     equal(brandFromOcrText("PYREX").brand, "Pyrex");
+    equal(brandFromOcrText("PRIMARK size 12").brand, "Primark");
     equal(canonicalBrand("Levi Strauss & Co."), "Levi's");
     equal(canonicalBrand("Ralph Lauren Corporation"), "Ralph Lauren");
   });
@@ -204,6 +228,19 @@ describe("fast scanner brand cues", () => {
     equal(merged.brand, "Le Creuset");
     equal(merged.source, "ocr");
     ok(merged.confidence >= 0.8);
+  });
+
+  test("OCR Primark wins over a weaker logo guess", () => {
+    const merged = mergeBrandEvidence({
+      modelBrand: "Unknown",
+      modelConfidence: 0.2,
+      ocrBrand: "Primark",
+      ocrConfidence: 0.84,
+      logoBrand: "Nike",
+      logoConfidence: 0.72,
+    });
+    equal(merged.brand, "Primark");
+    equal(merged.source, "ocr");
   });
 });
 
@@ -230,6 +267,8 @@ describe("fast scanner cache and quota", () => {
     equal(scanQuotaBlock({ plan: "free", scans_limit: 0 }), "Scan limit reached");
     equal(scanQuotaBlock({ plan: "pro", scans_limit: 0 }), null);
     equal(scanQuotaBlock({ plan: "drop_in", token_balance: 0 }), "Insufficient token balance");
+    equal(quotaPlanKind("drop_in"), "drop_in");
+    equal(quotaPlanKind("pro"), "unlimited");
   });
 });
 
@@ -265,6 +304,28 @@ describe("fast scanner price bands", () => {
     ], "Ralph Lauren", "polo shirt");
     ok(prices.every((price) => price >= 45));
   });
+
+  test("keeps Polo Ralph Lauren and Le Creuset comps off cheap unrelated listings", () => {
+    const polo = relevantBrowsePrices([
+      { title: "Polo Ralph Lauren custom fit polo shirt", price: 48 },
+      { title: "Ralph Lauren polo shirt navy", price: 55 },
+      { title: "Polo Ralph Lauren mesh polo", price: 62 },
+      { title: "plain polo shirt", price: 8 },
+      { title: "Ralph Lauren damaged polo hole", price: 9, condition: "damaged" },
+    ], "Ralph Lauren", "polo shirt", "GOOD");
+    ok(polo.length >= 3);
+    ok(polo.every((price) => price >= 48));
+
+    const dish = relevantBrowsePrices([
+      { title: "Le Creuset casserole dish 22cm", price: 95 },
+      { title: "Le Creuset cast iron casserole", price: 110 },
+      { title: "Le Creuset round casserole orange", price: 120 },
+      { title: "Le Creuset lid only", price: 18 },
+      { title: "generic casserole dish", price: 12 },
+    ], "Le Creuset", "casserole dish", "GOOD");
+    ok(dish.length >= 3);
+    ok(dish.every((price) => price >= 95));
+  });
 });
 
 describe("Test Scanner 1 deploy bundle", () => {
@@ -274,6 +335,8 @@ describe("Test Scanner 1 deploy bundle", () => {
     ok(entry.includes('claude-haiku-5-5'));
     ok(entry.includes("TEST_SCANNER_MODEL"));
     ok(entry.includes("TEST_SCANNER_SECOND_PASS_MODEL"));
+    ok(entry.includes("quota_counted"));
+    ok(entry.includes("consume_scan_quota"));
     ok(entry.includes('scanner: SCANNER_ID') || entry.includes('"test-scanner-1"'));
     ok(!entry.includes("../_shared/"));
     const imports = [...entry.matchAll(/from "(\.\/[^"]+)"/g)].map((match) => match[1]!);
