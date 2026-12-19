@@ -102,19 +102,25 @@ export function normaliseItemBucket(raw: unknown): "HIGH" | "MED" | "LOW" {
 const HIGH_BUCKET_TYPES = new Set(["jacket", "coat", "casserole dish", "trainers", "boots", "bag"]);
 const LOW_BUCKET_BRANDS = new Set(["primark", "george", "asda", "pepco", "matalan"]);
 
-/** Use the model bucket when it is valid. Compute a fallback only when it is missing or invalid. */
+/**
+ * Haiku returns MED for every item when the prompt only lists the three words.
+ * Keep a model HIGH or LOW. Treat MED, missing, and invalid as unset and classify
+ * from the brand and item type. Unbranded items are LOW. Barbour is HIGH.
+ */
 export function computeItemBucket(input: {
   brand: string;
   itemType: string;
   brandTier?: string | null;
   modelBucket?: unknown;
 }): "HIGH" | "MED" | "LOW" {
-  const raw = String(input.modelBucket ?? "").trim().toUpperCase();
-  if (raw === "HIGH" || raw === "MED" || raw === "LOW") return raw;
   const brand = input.brand.trim().toLowerCase();
   const tier = String(input.brandTier ?? "").trim().toUpperCase();
   const type = input.itemType.trim().toLowerCase();
-  if (!brand || brand === "unknown" || LOW_BUCKET_BRANDS.has(brand) || tier === "D") return "LOW";
+  if (!brand || brand === "unknown" || brand === "unbranded" || LOW_BUCKET_BRANDS.has(brand) || tier === "D") {
+    return "LOW";
+  }
+  const raw = String(input.modelBucket ?? "").trim().toUpperCase();
+  if (raw === "HIGH" || raw === "LOW") return raw;
   if (tier === "A" || tier === "B" || HIGH_BUCKET_TYPES.has(type) || brand === "barbour") return "HIGH";
   return "MED";
 }

@@ -11,6 +11,7 @@ import { createIdentifySseParser, parseIdentifyPayload, readIdentifyStream } fro
 import { buildFastSearchQuery, computeItemBucket, correctItemType, isWeakSearchQuery, itemTypeFromText, needsSecondPass, normaliseItemBucket, primaryItemType, stripPlaceholderQuery } from "../supabase/functions/test-scanner-1/query.ts";
 import { thinkingCannotBeDisabled, thinkingParamForModel } from "../supabase/functions/test-scanner-1/thinkingPolicy.ts";
 import { buildIdentifyRequest } from "../supabase/functions/test-scanner-1/identifyRequest.ts";
+import { settleBackground } from "../supabase/functions/test-scanner-1/backgroundTask.ts";
 import { quotaPlanKind, scanQuotaBlock } from "../supabase/functions/test-scanner-1/quota.ts";
 import { averageHashFromRgba } from "../src/lib/perceptualHash.ts";
 
@@ -90,15 +91,15 @@ describe("fast scanner query", () => {
     equal(normaliseItemBucket("LOW"), "LOW");
     equal(normaliseItemBucket(""), "MED");
     equal(normaliseItemBucket("MED"), "MED");
-    equal(computeItemBucket({ brand: "Barbour", itemType: "jacket", brandTier: "B", modelBucket: "" }), "HIGH");
-    equal(computeItemBucket({ brand: "Unknown", itemType: "t-shirt", brandTier: "", modelBucket: "jacket" }), "LOW");
+    equal(computeItemBucket({ brand: "Barbour", itemType: "jacket", brandTier: "B", modelBucket: "MED" }), "HIGH");
+    equal(computeItemBucket({ brand: "Unknown", itemType: "t-shirt", brandTier: "", modelBucket: "MED" }), "LOW");
     equal(computeItemBucket({ brand: "Zara", itemType: "dress", brandTier: "C", modelBucket: "MED" }), "MED");
     equal(correctItemType("drill", "Stanley", "STANLEY bottle"), "bottle");
   });
 
   test("tells the model that item_type_bucket is HIGH, MED or LOW", () => {
-    ok(IDENTIFY_PROMPT.includes("item_type_bucket is HIGH, MED, or LOW."));
-    ok(IDENTIFY_PROMPT.includes("polo shirt"));
+    ok(IDENTIFY_PROMPT.includes("item_type_bucket is HIGH for premium or heritage, LOW for unbranded or value, otherwise MED."));
+    ok(IDENTIFY_PROMPT.includes("item_type is the specific item"));
   });
 
   test("keeps one item type when the model mixes garment names", () => {
@@ -556,6 +557,42 @@ describe("Test Scanner 1 bucket parse", () => {
     });
     equal(input?.brand_name, "Barbour");
     equal(normaliseItemBucket(input?.item_type_bucket), "HIGH");
+    equal(computeItemBucket({
+      brand: String(input?.brand_name ?? ""),
+      itemType: String(input?.item_type ?? ""),
+      modelBucket: "MED",
+    }), "HIGH");
+  });
+
+  test("a parsed unbranded tee with model MED resolves to LOW", () => {
+    const parsed = parseIdentifyPayload(JSON.stringify({
+      brand_name: "Unknown",
+      brand_confidence: 0.2,
+      product_line: "",
+      item_type: "t-shirt",
+      colour: "white",
+      item_type_bucket: "MED",
+    }));
+    equal(computeItemBucket({
+      brand: String(parsed.brand_name ?? ""),
+      itemType: String(parsed.item_type ?? ""),
+      modelBucket: parsed.item_type_bucket,
+    }), "LOW");
+  });
+});
+
+describe("Test Scanner 1 background save", () => {
+  test("a Supabase-style thenable can be scheduled without catch()", async () => {
+    let ran = false;
+    const thenable = {
+      then(resolve: (value: unknown) => void) {
+        ran = true;
+        resolve({ error: null });
+      },
+    };
+    equal(typeof (thenable as { catch?: unknown }).catch, "undefined");
+    await settleBackground(thenable);
+    equal(ran, true);
   });
 });
 
@@ -589,6 +626,19 @@ describe("Test Scanner 1 tool stream", () => {
     equal(result.toolInput?.item_type, "trainers");
     equal(result.text, TOOL_JSON);
     ok(!result.text.includes("ignore this text"));
+  });
+
+  test("reads cache and token counts from the identify stream", () => {
+    const parser = createIdentifySseParser();
+    parser.push(`data: ${JSON.stringify({
+      type: "message_start",
+      message: { usage: { input_tokens: 420, cache_read_input_tokens: 180, cache_creation_input_tokens: 0 } },
+    })}\n`);
+    parser.push(`data: ${JSON.stringify({ type: "message_delta", usage: { output_tokens: 36 } })}\n`);
+    const result = parser.finish();
+    equal(result.usage.inputTokens, 420);
+    equal(result.usage.cacheReadTokens, 180);
+    equal(result.usage.outputTokens, 36);
   });
 
   test("joins SSE events that are split mid-line across chunks", () => {
@@ -638,6 +688,7 @@ describe("Test Scanner 1 deploy bundle", () => {
     ok(existsSync(path.join(root, "identifyStream.ts")));
     ok(existsSync(path.join(root, "thinkingPolicy.ts")));
     ok(existsSync(path.join(root, "identifyRequest.ts")));
+    ok(existsSync(path.join(root, "backgroundTask.ts")));
     ok(entry.includes("identify_winner"));
     ok(entry.includes('scanner: SCANNER_ID') || entry.includes('"test-scanner-1"'));
     ok(!entry.includes("../_shared/"));

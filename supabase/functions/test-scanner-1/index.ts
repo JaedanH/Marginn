@@ -53,6 +53,7 @@ import { buildFastSearchQuery, computeItemBucket, correctItemType, itemTypeFromT
 import { scanQuotaBlock } from "./quota.ts";
 import { thinkingCannotBeDisabled, thinkingParamForModel } from "./thinkingPolicy.ts";
 import { buildIdentifyRequest } from "./identifyRequest.ts";
+import { settleBackground } from "./backgroundTask.ts";
 import { bearerToken, prewarmJwks, verifyJwtLocally } from "./jwtLocal.ts";
 import { downscaleScanImage } from "./imagePrep.ts";
 
@@ -76,9 +77,9 @@ function testScannerHedgeModel(): string {
   return env("TEST_SCANNER_HEDGE_MODEL");
 }
 const IDENTIFY_TIMEOUT_MS = 2200;
-const SECOND_PASS_TIMEOUT_MS = 1500;
+const SECOND_PASS_TIMEOUT_MS = 4000;
 const SERVER_MAX_LONG_EDGE = 768;
-const IDENTIFY_LONG_EDGE = 512;
+const IDENTIFY_LONG_EDGE = 384;
 const RETRY_LONG_EDGE = 512;
 const VISION_OCR_TIMEOUT_MS = 1800;
 const EBAY_TIMEOUT_MS = 2200;
@@ -155,8 +156,8 @@ function ebayClient(): { id: string; secret: string } {
   };
 }
 
-function schedule(task: Promise<unknown>) {
-  const wrapped = task.catch((err) => {
+function schedule(task: PromiseLike<unknown> | unknown) {
+  const wrapped = settleBackground(task).catch((err) => {
     console.warn("test-scanner-1 background:", err instanceof Error ? err.message : "unknown");
   });
   try {
@@ -516,6 +517,15 @@ async function callIdentifyModel(
     if (earlyPriceStart) earlyPriceStart(hint);
   });
   identifyTtftMs = streamed.ttftMs;
+  identifyUsage = streamed.usage;
+  console.log(JSON.stringify({
+    scanner: SCANNER_ID,
+    event: "identify_usage",
+    input_tokens: streamed.usage.inputTokens,
+    output_tokens: streamed.usage.outputTokens,
+    cache_read_tokens: streamed.usage.cacheReadTokens,
+    cache_write_tokens: streamed.usage.cacheWriteTokens,
+  }));
   if (streamed.toolInput) return streamed.toolInput;
   if (streamed.text) {
     try {
@@ -524,7 +534,9 @@ async function callIdentifyModel(
       console.warn("identify stream parse:", err instanceof Error ? err.message : "unknown");
     }
   }
-  return callIdentifyModelFinal(images, model, timeoutMs, extraText);
+  // A second full identify is what turns a slow stream into a 5s scan.
+  console.warn("identify stream incomplete; skipping second identify call");
+  throw new Error("identify stream incomplete");
 }
 
 /** Non-stream fallback: the completed message carries the tool_use input object. */
@@ -601,6 +613,7 @@ async function callIdentifyModelJson(
 }
 
 let identifyTtftMs = 0;
+let identifyUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
 
 let earlyPriceHint: { brand: string; itemType: string } | null = null;
 let earlyPriceStart: ((hint: { brand: string; itemType: string }) => void) | null = null;
@@ -977,6 +990,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       brand_source: merged.source,
       item_type: String(modelRaw.item_type ?? ""),
       item_type_bucket: String(modelRaw.item_type_bucket ?? ""),
+      item_type_bucket_raw: modelRaw.item_type_bucket ?? null,
     }));
 
     let ai: Record<string, unknown> = {
@@ -1122,11 +1136,18 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         : await lookupPrices(searchQuery, brandName, itemType);
 
       const brandData = (brandRow as { data: Record<string, unknown> | null }).data ?? null;
+      console.log(JSON.stringify({
+        scanner: SCANNER_ID,
+        event: "item_type_bucket",
+        raw: modelRaw.item_type_bucket ?? null,
+        brand: brandName,
+        item_type: itemType,
+      }));
       ai.item_type_bucket = computeItemBucket({
         brand: brandName,
         itemType,
         brandTier: String(brandData?.brand_tier ?? ""),
-        modelBucket: ai.item_type_bucket,
+        modelBucket: modelRaw.item_type_bucket,
       });
       const baseline = Number(brandData?.baseline_resale_gbp ?? 40) || 40;
       const band = whitelistPriceBand(((whitelist as { data: WhitelistRow[] | null }).data ?? []), itemType);
@@ -1247,6 +1268,10 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           price: Date.now() - priceStarted,
           time_to_identification: identifyMsMeasured + authMs,
           time_to_first_token: identifyTtftMs,
+          identify_input_tokens: identifyUsage.inputTokens,
+          identify_output_tokens: identifyUsage.outputTokens,
+          identify_cache_read_tokens: identifyUsage.cacheReadTokens,
+          identify_cache_write_tokens: identifyUsage.cacheWriteTokens,
           time_to_price: Date.now() - started,
           total: Date.now() - started,
         },
@@ -1295,18 +1320,23 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
             push(analysisEvent);
             const full = await finish();
             push({ event: "complete", data: { ...full, searchQuery, ai } });
-            const changed = await runSecondPass();
-            if (changed) {
-              const refined = await finish(false);
-              push({ event: "refine", data: { ...refined, searchQuery, ai, second_pass: true } });
-              if (admin && !dryRun && !charityFloor) {
-                schedule(admin.from("scans").update({
-                  brand_name: String(ai.brand_name ?? "Unknown"),
-                  brand_confidence: Math.round(Math.min(1, Math.max(0, Number(ai.brand_confidence ?? 0) || 0)) * 1000) / 1000,
-                  expected_resale_gbp: refined.resale_price,
-                  resale_adj_gbp: refined.resale_price,
-                }).eq("id", scanId));
+            try {
+              const changed = await runSecondPass();
+              if (changed) {
+                const refined = await finish(false);
+                push({ event: "refine", data: { ...refined, searchQuery, ai, second_pass: true } });
+                if (admin && !dryRun && !charityFloor) {
+                  schedule(admin.from("scans").update({
+                    brand_name: String(ai.brand_name ?? "Unknown"),
+                    brand_confidence: Math.round(Math.min(1, Math.max(0, Number(ai.brand_confidence ?? 0) || 0)) * 1000) / 1000,
+                    item_type_bucket: normaliseItemBucket(ai.item_type_bucket),
+                    expected_resale_gbp: refined.resale_price,
+                    resale_adj_gbp: refined.resale_price,
+                  }).eq("id", scanId));
+                }
               }
+            } catch (refineErr) {
+              console.warn("second pass after complete:", refineErr instanceof Error ? refineErr.message : "unknown");
             }
           } catch (err) {
             push({

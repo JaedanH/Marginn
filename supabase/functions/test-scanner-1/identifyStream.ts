@@ -3,10 +3,18 @@
  * Tool input arrives as input_json_delta chunks and must be joined in order.
  */
 
+export interface IdentifyUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
 export interface IdentifyStreamResult {
   text: string;
   ttftMs: number;
   toolInput: Record<string, unknown> | null;
+  usage: IdentifyUsage;
 }
 
 interface SseEvent {
@@ -14,7 +22,21 @@ interface SseEvent {
   index?: number;
   content_block?: { type?: string; input?: unknown };
   delta?: { type?: string; text?: string; partial_json?: string };
-  message?: { content?: Array<{ type?: string; input?: unknown; text?: string }> };
+  message?: {
+    content?: Array<{ type?: string; input?: unknown; text?: string }>;
+    usage?: {
+      input_tokens?: number;
+      output_tokens?: number;
+      cache_read_input_tokens?: number;
+      cache_creation_input_tokens?: number;
+    };
+  };
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
+  };
 }
 
 export function repairIdentifyJson(raw: string): string {
@@ -91,6 +113,15 @@ export function createIdentifySseParser(now: () => number = () => Date.now()) {
   let toolIndex: number | null = null;
   let stopped = false;
   let toolInput: Record<string, unknown> | null = null;
+  const usage: IdentifyUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+
+  const noteUsage = (rawUsage: SseEvent["usage"]) => {
+    if (!rawUsage) return;
+    if (typeof rawUsage.input_tokens === "number") usage.inputTokens = rawUsage.input_tokens;
+    if (typeof rawUsage.output_tokens === "number") usage.outputTokens = Math.max(usage.outputTokens, rawUsage.output_tokens);
+    if (typeof rawUsage.cache_read_input_tokens === "number") usage.cacheReadTokens = rawUsage.cache_read_input_tokens;
+    if (typeof rawUsage.cache_creation_input_tokens === "number") usage.cacheWriteTokens = rawUsage.cache_creation_input_tokens;
+  };
 
   const notePiece = (piece: string) => {
     if (!piece) return;
@@ -107,6 +138,15 @@ export function createIdentifySseParser(now: () => number = () => Date.now()) {
     try {
       event = JSON.parse(data) as SseEvent;
     } catch {
+      return;
+    }
+
+    if (event.type === "message_start") {
+      noteUsage(event.message?.usage);
+      return;
+    }
+    if (event.type === "message_delta") {
+      noteUsage(event.usage);
       return;
     }
 
@@ -162,7 +202,7 @@ export function createIdentifySseParser(now: () => number = () => Date.now()) {
           toolInput = null;
         }
       }
-      return { text, ttftMs, toolInput };
+      return { text, ttftMs, toolInput, usage };
     },
   };
 }
@@ -179,7 +219,7 @@ export async function readIdentifyStream(
   timeoutMs: number,
   onPartial?: (hint: { brand: string; itemType: string }) => void,
 ): Promise<IdentifyStreamResult> {
-  if (!body) return { text: "", ttftMs: 0, toolInput: null };
+  if (!body) return { text: "", ttftMs: 0, toolInput: null, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } };
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const parser = createIdentifySseParser();
