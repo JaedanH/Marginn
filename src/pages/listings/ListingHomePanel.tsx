@@ -4,6 +4,8 @@ import { AlertCircle, ClipboardCheck, Plus } from 'lucide-react';
 import { useListingWorkflow } from '../../listings/useListingWorkflow';
 import { feedCard, type MarketplaceId } from '../../listings/workflow';
 import StatusBadge, { Thumb } from './StatusBadge';
+import { bundleAttention } from '../../outfits/bundles';
+import { loadBundles } from '../../outfits/store';
 
 export default function ListingHomePanel() {
   const workflow = useListingWorkflow();
@@ -16,6 +18,7 @@ export default function ListingHomePanel() {
   const [retrying, setRetrying] = useState<string | null>(null);
   const [retryNote, setRetryNote] = useState<string | null>(null);
   const firstFailure = workflow.attention.failures[0];
+  const bundleFlags = bundleAttention(loadBundles());
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -133,6 +136,17 @@ export default function ListingHomePanel() {
                   </li>
                 );
               })}
+            </ul>
+          )}
+          {bundleFlags.length > 0 && (
+            <ul className="mt-3 space-y-2" data-testid="bundle-attention">
+              {bundleFlags.map((bundle) => (
+                <li key={bundle.id} className="text-sm text-stone-700">
+                  <Link to="/shop/outfits" className="font-semibold text-[#122b1e]">{bundle.title}</Link>
+                  {' · '}
+                  {bundle.attentionReason}
+                </li>
+              ))}
             </ul>
           )}
           {retryNote && <p className="mt-3 text-sm text-[#122b1e]" role="status">{retryNote}</p>}

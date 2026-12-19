@@ -10,6 +10,8 @@ import { recordAudit } from './parityStore.ts';
 import { deleteRemoteStrategy, loadRemote, saveRemoteListing, saveRemoteStrategy } from './remote.ts';
 import { runDueReprices, setFloorPrice } from './reprice.ts';
 import { supabaseFunctionUrl } from '../lib/supabaseFunctions';
+import { onComponentSold } from '../outfits/bundles.ts';
+import { loadBundles, saveBundles } from '../outfits/store.ts';
 import { edgeFunctionAuthHeaders, supabase } from '../supabaseClient';
 import {
   applyDetails,
@@ -252,6 +254,8 @@ export function useListingWorkflow() {
     const at = new Date().toISOString();
     const result = withListing(stateRef.current, id, (listing) => markSold(listing, at));
     if (!result.ok) return result;
+    const flagged = onComponentSold(loadBundles(), id, at);
+    saveBundles(flagged.bundles);
     return finishDelist(result.listing, soldOn, at, result.state);
   }, [finishDelist]);
 

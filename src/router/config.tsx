@@ -44,6 +44,9 @@ import SharedScanPage from '../pages/share/scan-page';
 import BrowsePage from '../pages/browse/page';
 import MarketplaceListingPage from '../pages/browse/listing-page';
 import BrowseItemPage from '../pages/browse/item-page';
+import OutfitBuilderPage from '../pages/browse/outfits-page';
+import OutfitSharePage from '../pages/browse/outfit-share-page';
+import OutfitsPage from '../pages/listings/OutfitsPage';
 import SavedSearchesPage from '../pages/browse/saved-page';
 import ResellerProPage from '../pages/browse/reseller-pro-page';
 import ReservationsPage from '../pages/charity/ReservationsPage';
@@ -93,6 +96,8 @@ const routes: RouteObject[] = [
       { path: '/', element: <HomeRoute /> },
       { path: '/browse', element: <BrowsePage /> },
       { path: '/browse/saved', element: <SavedSearchesPage /> },
+      { path: '/browse/outfits', element: <OutfitBuilderPage /> },
+      { path: '/browse/outfits/share/:token', element: <OutfitSharePage /> },
       { path: '/browse/listing/:listingId', element: <MarketplaceListingPage /> },
       { path: '/browse/:itemId', element: <BrowseItemPage /> },
       { path: '/reseller-pro', element: <ResellerProPage /> },
@@ -102,6 +107,7 @@ const routes: RouteObject[] = [
       { path: '/shop/listings/:listingId', element: <ListingDetailPage /> },
       { path: '/shop/strategies', element: <StrategiesPage /> },
       { path: '/shop/channels', element: <ChannelsPage /> },
+      { path: '/shop/outfits', element: <OutfitsPage /> },
       { path: '/shop/bulk', element: <BulkUploadPage /> },
       { path: '/shop/labels', element: <LabelsPage /> },
       { path: '/shop/hq', element: <HqPage /> },
