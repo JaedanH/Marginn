@@ -99,12 +99,25 @@ describe("low-confidence brand and model names", () => {
     const search = buildPricingSearch({
       brand_name: "Unknown",
       brand_guess: "Lulu Guinness",
-      brand_confidence: 0.55,
+      brand_confidence: 0.95,
       item_type: "bag",
     });
     equal(search.brand, "");
     equal(search.brandNeedsCheck, true);
     ok(!search.query.includes("Lulu"));
+  });
+
+  test("a trusted brand saved with the same guess stays in the query", () => {
+    const search = buildPricingSearch({
+      brand_name: "Paul Costelloe",
+      brand_guess: "Paul Costelloe",
+      brand_confidence: 0.91,
+      product_line: "bag",
+      item_type: "bag",
+    });
+    equal(search.brand, "Paul Costelloe");
+    equal(search.brandNeedsCheck, false);
+    ok(search.query.startsWith("Paul Costelloe"));
   });
 });
 

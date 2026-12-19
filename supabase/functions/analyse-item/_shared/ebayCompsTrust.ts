@@ -22,3 +22,11 @@ export function resolveEbayCompCount(args: {
 export function shouldSuppressResaleDisplay(ebayLiveCompCount: number): boolean {
   return ebayLiveCompCount < MIN_EBAY_SOLD_COMPS_FOR_DISPLAY;
 }
+
+/**
+ * Vinted and Depop are a fallback when the eBay sample is too thin to price from.
+ * Once eBay already has enough comps, scraping them only adds latency.
+ */
+export function shouldSkipVintedDepop(ebayCompCount: number): boolean {
+  return ebayCompCount >= MIN_EBAY_SOLD_COMPS_FOR_DISPLAY;
+}
