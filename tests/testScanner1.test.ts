@@ -5,7 +5,7 @@ import path from "node:path";
 import { brandFromOcrText, canonicalBrand, mergeBrandEvidence } from "../supabase/functions/test-scanner-1/brandNormalise.ts";
 import { averageHashFromGray8x8, hammingDistanceHex, normalisePhash } from "../supabase/functions/test-scanner-1/phash.ts";
 import { relevantBrowsePrices, resolveFastResale, whitelistPriceBand } from "../supabase/functions/test-scanner-1/pricingMath.ts";
-import { buildFastSearchQuery, isWeakSearchQuery, needsSecondPass } from "../supabase/functions/test-scanner-1/query.ts";
+import { buildFastSearchQuery, isWeakSearchQuery, itemTypeFromText, needsSecondPass } from "../supabase/functions/test-scanner-1/query.ts";
 import { scanQuotaBlock } from "../supabase/functions/test-scanner-1/quota.ts";
 import { averageHashFromRgba } from "../src/lib/perceptualHash.ts";
 
@@ -77,6 +77,11 @@ describe("fast scanner query", () => {
       searchQuery: "Barbour wax jacket",
       ocrBrand: "Barbour",
     }), false);
+  });
+
+  test("guesses a resale item type from OCR text", () => {
+    equal(itemTypeFromText("LE CREUSET casserole 22"), "casserole");
+    equal(itemTypeFromText("Barbour wax jacket"), "jacket");
   });
 
   test("keeps the brand, model number, and item type", () => {

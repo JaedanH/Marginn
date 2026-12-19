@@ -43,17 +43,13 @@ export const IDENTIFY_SCHEMA = {
   },
 } as const;
 
-export const IDENTIFY_PROMPT = `Identify the item in the photo for a UK resale price search.
-Read every visible word: logos, stamps, neck labels, care labels, base marks, swing tags.
-brand_name is only the brand (Le Creuset, Next, Nike). Never put the item type in brand_name.
-If the brand is not readable, use Unknown and brand_confidence below 0.4.
-item_type is a common UK resale category name: dress, top, t-shirt, shirt, blouse, jumper, hoodie, jacket, coat, jeans, trousers, skirt, trainers, boots, bag, casserole dish, mug, plate. 
-A striped sleeveless dress is a dress, not a nightdress. A cable-knit sleeveless top is a top or jumper, not a waistcoat, unless it is clearly a waistcoat.
-search_query must start with the brand when known, then the model or line number, then the item type. Never return a single generic word such as Pocket, Coat, or porcelain.
-condition_grade is one of LIKE_NEW, GOOD, LIGHT_WEAR, FADED, CRACKED_LOGO, STAINS, HEAVY_WEAR.
-item_type_bucket is HIGH, MED, or LOW.
-visible_text is the raw words you can read.
-Return JSON only.`;
+export const IDENTIFY_PROMPT = `UK resale photo ID. Read logos, labels, stamps, base marks.
+brand_name is only the brand. Unknown if unread, confidence below 0.4.
+item_type is a common resale name: dress, top, t-shirt, shirt, jumper, hoodie, jacket, coat, jeans, trousers, skirt, trainers, boots, bag, casserole dish, mug, plate.
+A sleeveless dress is a dress. A sleeveless knit top is a top, not a waistcoat, unless it is clearly a waistcoat.
+search_query starts with the brand, then model or line, then item type.
+condition_grade: LIKE_NEW, GOOD, LIGHT_WEAR, FADED, CRACKED_LOGO, STAINS, HEAVY_WEAR.
+visible_text is the words you can read.`;
 
 export function parseIdentifyJson(raw: string): Record<string, unknown> {
   let cleaned = raw.replace(/```json\s*/gi, "").replace(/```\s*/g, "").trim();

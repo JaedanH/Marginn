@@ -54,6 +54,11 @@ type Jwk = JsonWebKey & { kid?: string; alg?: string };
 
 let jwksCache: { keys: Jwk[]; loadedAt: number } | null = null;
 
+export async function prewarmJwks(supabaseUrl: string): Promise<void> {
+  if (!supabaseUrl) return;
+  await loadJwks(supabaseUrl);
+}
+
 async function loadJwks(supabaseUrl: string): Promise<Jwk[]> {
   if (jwksCache && Date.now() - jwksCache.loadedAt < 10 * 60_000) return jwksCache.keys;
   const res = await fetch(`${supabaseUrl.replace(/\/$/, "")}/auth/v1/.well-known/jwks.json`, {

@@ -206,6 +206,33 @@ export function buildFastSearchQuery(input: {
   return cleanSearchQuery(query, brand, input.itemType, input.productLine);
 }
 
+const ITEM_TYPE_HINTS = [
+  "casserole dish",
+  "casserole",
+  "jacket",
+  "coat",
+  "jeans",
+  "hoodie",
+  "jumper",
+  "dress",
+  "shirt",
+  "trainers",
+  "boots",
+  "mug",
+  "plate",
+  "bag",
+  "drill",
+];
+
+/** Quick item-type guess from OCR so pricing can start before the model returns. */
+export function itemTypeFromText(text: string): string {
+  const hay = text.toLowerCase();
+  for (const hint of ITEM_TYPE_HINTS) {
+    if (hay.includes(hint)) return hint;
+  }
+  return "";
+}
+
 export function needsSecondPass(input: {
   brand: string;
   brandConfidence: number;

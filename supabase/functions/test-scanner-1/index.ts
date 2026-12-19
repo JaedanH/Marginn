@@ -46,9 +46,9 @@ import {
   whitelistPriceBand,
   type WhitelistRow,
 } from "./pricingMath.ts";
-import { buildFastSearchQuery, needsSecondPass, normaliseCondition } from "./query.ts";
+import { buildFastSearchQuery, itemTypeFromText, needsSecondPass, normaliseCondition } from "./query.ts";
 import { scanQuotaBlock } from "./quota.ts";
-import { bearerToken, verifyJwtLocally } from "./jwtLocal.ts";
+import { bearerToken, prewarmJwks, verifyJwtLocally } from "./jwtLocal.ts";
 import { downscaleScanImage } from "./imagePrep.ts";
 
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
@@ -70,6 +70,7 @@ const IDENTIFY_TIMEOUT_MS = 4500;
 const IDENTIFY_RETRY_TIMEOUT_MS = 3500;
 const SECOND_PASS_TIMEOUT_MS = 1200;
 const SERVER_MAX_LONG_EDGE = 1024;
+const IDENTIFY_LONG_EDGE = 512;
 const RETRY_LONG_EDGE = 768;
 const VISION_OCR_TIMEOUT_MS = 900;
 const EBAY_TIMEOUT_MS = 1400;
@@ -316,7 +317,8 @@ async function identifyWithFallback(
   images: ValidatedScanImage[],
 ): Promise<{ ai: Record<string, unknown>; fallback: boolean }> {
   try {
-    const ai = await callIdentifyModel(images, testScannerModel(), IDENTIFY_TIMEOUT_MS, "");
+    const small = await Promise.all(images.map((image) => downscaleScanImage(image, IDENTIFY_LONG_EDGE)));
+    const ai = await callIdentifyModel(small, testScannerModel(), IDENTIFY_TIMEOUT_MS, "");
     return { ai, fallback: false };
   } catch (firstErr) {
     console.warn("identify first attempt:", firstErr instanceof Error ? firstErr.message : "unknown");
@@ -343,7 +345,7 @@ async function callIdentifyModel(
   }));
   content.push({
     type: "text",
-    text: extraText ? `${IDENTIFY_PROMPT}\nOCR text already read from the photo:\n${extraText}` : IDENTIFY_PROMPT,
+    text: extraText ? `OCR text already read from the photo:\n${extraText}` : "Identify this item.",
   });
 
   const res = await fetch(ANTHROPIC_URL, {
@@ -356,7 +358,8 @@ async function callIdentifyModel(
     },
     body: JSON.stringify({
       model,
-      max_tokens: 1200,
+      max_tokens: 450,
+      system: [{ type: "text", text: IDENTIFY_PROMPT, cache_control: { type: "ephemeral" } }],
       ...(thinkingForModel(model) ? { thinking: thinkingForModel(model) } : {}),
       output_config: {
         effort: "low",
@@ -564,6 +567,31 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       logoBrand: "",
       logoConfidence: 0,
     }));
+    type PriceLookup = [
+      { data: Record<string, unknown> | null },
+      { listings: Listing[]; total: number; prices: number[] },
+      { data: WhitelistRow[] | null },
+    ];
+    let speculative: { brand: string; query: string; lookup: Promise<PriceLookup> } | null = null;
+    const speculativeReady = Promise.all([ocrPromise, brandsPromise]).then(([ocrEarly, catalogueEarly]) => {
+      const cue = brandFromOcrText(`${ocrEarly.text}\n${ocrEarly.logoBrand}`, catalogueEarly);
+      const brand = cue.brand || canonicalBrand(ocrEarly.logoBrand, catalogueEarly);
+      if (!brand || cue.confidence < 0.8) return;
+      const itemType = itemTypeFromText(ocrEarly.text);
+      const query = buildFastSearchQuery({
+        brand,
+        brandTrusted: true,
+        productLine: "",
+        itemType,
+        colour: "",
+        material: "",
+      });
+      speculative = {
+        brand,
+        query,
+        lookup: lookupPrices(query, brand, itemType) as Promise<PriceLookup>,
+      };
+    }).catch(() => undefined);
     const identifyStarted = Date.now();
     const identifyPromise = identifyWithFallback(prepared);
 
@@ -749,47 +777,22 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     };
 
     const finish = async () => {
-      const firstBrand = String(merged.brand || ai.brand_name || "");
-      const secondPassPromise = runSecondPass().then(() => true).catch(() => false);
+      void runSecondPass();
       const priceStarted = Date.now();
       let brandName = String(ai.brand_name ?? "Unknown");
       const itemType = String(ai.item_type ?? "");
-      const priceOnce = (query: string, brand: string) => Promise.all([
-        admin && brand && brand !== "Unknown"
-          ? admin.from("brands")
-            .select("brand_name, brand_tier, baseline_resale_gbp, ebay_min, ebay_max, display_tier")
-            .ilike("brand_name", brand)
-            .limit(1)
-            .maybeSingle()
-          : Promise.resolve({ data: null }),
-        withTimeout(searchEbayBrowse(query, brand && brand !== "Unknown" ? brand : "", itemType), EBAY_TIMEOUT_MS + 200, "ebay")
-          .catch(() => ({ listings: [] as Listing[], total: 0, prices: [] as number[] })),
-        admin && brand && brand !== "Unknown"
-          ? admin.from("item_whitelist")
-            .select("brand, item_type, listing_title, price, platform, image_url, listing_url")
-            .ilike("brand", brand)
-            .limit(80)
-          : Promise.resolve({ data: [] as WhitelistRow[] }),
-      ]);
-
-      let pricedLookup = priceOnce(searchQuery, brandName);
-      const [, firstLookup] = await Promise.all([secondPassPromise, pricedLookup]);
-      let [brandRow, browse, whitelist] = firstLookup;
-      const nextBrand = String(merged.brand || ai.brand_name || "");
-      if (secondPass && nextBrand && nextBrand.toLowerCase() !== firstBrand.toLowerCase()) {
-        brandName = nextBrand;
-        const pricedAfter = buildPricingSearch(ai);
-        searchQuery = buildFastSearchQuery({
-          brand: nextBrand,
-          brandTrusted: true,
-          productLine: pricedAfter.productLine || String(ai.product_line ?? ""),
-          itemType: String(ai.item_type ?? ""),
-          colour: String(ai.colour ?? ""),
-          material: String(ai.material ?? ""),
-          modelQuery: searchQuery,
-        });
-        [brandRow, browse, whitelist] = await priceOnce(searchQuery, brandName);
-      }
+      await speculativeReady;
+      const speculativeHit = speculative as { brand: string; query: string; lookup: Promise<PriceLookup> } | null;
+      const itemNoun = itemType.trim().toLowerCase().split(/\s+/).pop() ?? "";
+      const canReuse = Boolean(
+        speculativeHit &&
+        brandName !== "Unknown" &&
+        speculativeHit.brand.toLowerCase() === brandName.toLowerCase() &&
+        (!itemNoun || speculativeHit.query.toLowerCase().includes(itemNoun)),
+      );
+      let [brandRow, browse, whitelist] = canReuse && speculativeHit
+        ? await speculativeHit.lookup
+        : await lookupPrices(searchQuery, brandName, itemType);
 
       const brandData = (brandRow as { data: Record<string, unknown> | null }).data ?? null;
       const baseline = Number(brandData?.baseline_resale_gbp ?? 40) || 40;
@@ -903,6 +906,8 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           fingerprint: finger.ms,
           identify: identifyMs,
           price: Date.now() - priceStarted,
+          time_to_identification: identifyMsMeasured + authMs,
+          time_to_price: Date.now() - started,
           total: Date.now() - started,
         },
         identify_fallback: identified.fallback,
@@ -1057,3 +1062,27 @@ async function persistScan(args: {
 
   return { ok: true as const, share_token: null };
 }
+
+async function lookupPrices(query: string, brand: string, itemType: string) {
+  const admin = getAdmin();
+  return Promise.all([
+    admin && brand && brand !== "Unknown"
+      ? admin.from("brands")
+        .select("brand_name, brand_tier, baseline_resale_gbp, ebay_min, ebay_max, display_tier")
+        .ilike("brand_name", brand)
+        .limit(1)
+        .maybeSingle()
+      : Promise.resolve({ data: null }),
+    withTimeout(searchEbayBrowse(query, brand && brand !== "Unknown" ? brand : "", itemType), EBAY_TIMEOUT_MS + 200, "ebay")
+      .catch(() => ({ listings: [] as Listing[], total: 0, prices: [] as number[] })),
+    admin && brand && brand !== "Unknown"
+      ? admin.from("item_whitelist")
+        .select("brand, item_type, listing_title, price, platform, image_url, listing_url")
+        .ilike("brand", brand)
+        .limit(80)
+      : Promise.resolve({ data: [] as WhitelistRow[] }),
+  ]);
+}
+
+void prewarmJwks(env("SUPABASE_URL"));
+void ebayAppToken();
