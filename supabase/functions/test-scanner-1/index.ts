@@ -41,6 +41,7 @@ import {
   buildMargin,
   listingDecision,
   MIN_EBAY_COMPS_FOR_DISPLAY,
+  relevantBrowsePrices,
   resolveFastResale,
   whitelistPriceBand,
   type WhitelistRow,
@@ -67,7 +68,7 @@ function testScannerSecondPassModel(): string {
 }
 const IDENTIFY_TIMEOUT_MS = 4500;
 const IDENTIFY_RETRY_TIMEOUT_MS = 3500;
-const SECOND_PASS_TIMEOUT_MS = 2200;
+const SECOND_PASS_TIMEOUT_MS = 1200;
 const SERVER_MAX_LONG_EDGE = 1024;
 const RETRY_LONG_EDGE = 768;
 const VISION_OCR_TIMEOUT_MS = 900;
@@ -101,6 +102,7 @@ type Listing = {
   relevance_score: number;
 };
 
+let cacheTableWarningLogged = false;
 let ebayToken: { value: string; expiresAtMs: number } | null = null;
 let brandCache: { rows: BrandCatalogueRow[]; loadedAt: number } | null = null;
 let adminClient: SupabaseClient | null = null;
@@ -588,7 +590,10 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (cacheErr) console.warn("scan_test1_cache lookup skipped:", cacheErr.message);
+      if (cacheErr && !cacheTableWarningLogged) {
+        cacheTableWarningLogged = true;
+        console.warn("scan_test1_cache lookup skipped:", cacheErr.message);
+      }
       const created = cached?.created_at ? Date.parse(String(cached.created_at)) : 0;
       if (cached?.payload && Date.now() - created < 48 * 60 * 60 * 1000) {
         const payload = {
@@ -641,7 +646,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       material: String(modelRaw.material ?? ""),
     };
 
-    let brandTrusted = Boolean(merged.brand) && merged.confidence >= 0.7;
+    let brandTrusted = Boolean(merged.brand) && merged.brand.toLowerCase() !== "unknown";
     let searchQuery = buildFastSearchQuery({
       brand: merged.brand,
       brandTrusted,
@@ -685,7 +690,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           brand_confidence: merged.confidence,
           condition_grade: normaliseCondition(retry.condition_grade ?? ai.condition_grade),
         };
-        brandTrusted = Boolean(merged.brand) && merged.confidence >= 0.7;
+        brandTrusted = Boolean(merged.brand) && merged.brand.toLowerCase() !== "unknown";
         searchQuery = buildFastSearchQuery({
           brand: merged.brand,
           brandTrusted,
@@ -703,17 +708,17 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     const priced = buildPricingSearch(ai);
     ai = {
       ...ai,
-      brand_name: priced.brand || (merged.brand && merged.confidence >= 0.55 ? merged.brand : "Unknown"),
+      brand_name: priced.brand || merged.brand || "Unknown",
       brand_guess: priced.brandGuess || merged.brand,
       brand_needs_check: priced.brandNeedsCheck,
       product_line: priced.productLine,
     };
-    if (priced.brand) {
+    if (merged.brand) {
       brandTrusted = true;
       searchQuery = buildFastSearchQuery({
-        brand: priced.brand,
+        brand: merged.brand,
         brandTrusted: true,
-        productLine: priced.productLine,
+        productLine: priced.productLine || String(ai.product_line ?? ""),
         itemType: String(ai.item_type ?? ""),
         colour: String(ai.colour ?? ""),
         material: String(ai.material ?? ""),
@@ -744,53 +749,55 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     };
 
     const finish = async () => {
-      await runSecondPass();
-      const pricedAfter = buildPricingSearch(ai);
-      ai = {
-        ...ai,
-        brand_name: pricedAfter.brand || (merged.brand && merged.confidence >= 0.55 ? merged.brand : "Unknown"),
-        brand_guess: pricedAfter.brandGuess || merged.brand,
-        brand_needs_check: pricedAfter.brandNeedsCheck,
-        product_line: pricedAfter.productLine,
-      };
-      if (pricedAfter.brand) {
+      const firstBrand = String(merged.brand || ai.brand_name || "");
+      const secondPassPromise = runSecondPass().then(() => true).catch(() => false);
+      const priceStarted = Date.now();
+      let brandName = String(ai.brand_name ?? "Unknown");
+      const itemType = String(ai.item_type ?? "");
+      const priceOnce = (query: string, brand: string) => Promise.all([
+        admin && brand && brand !== "Unknown"
+          ? admin.from("brands")
+            .select("brand_name, brand_tier, baseline_resale_gbp, ebay_min, ebay_max, display_tier")
+            .ilike("brand_name", brand)
+            .limit(1)
+            .maybeSingle()
+          : Promise.resolve({ data: null }),
+        withTimeout(searchEbayBrowse(query, brand && brand !== "Unknown" ? brand : "", itemType), EBAY_TIMEOUT_MS + 200, "ebay")
+          .catch(() => ({ listings: [] as Listing[], total: 0, prices: [] as number[] })),
+        admin && brand && brand !== "Unknown"
+          ? admin.from("item_whitelist")
+            .select("brand, item_type, listing_title, price, platform, image_url, listing_url")
+            .ilike("brand", brand)
+            .limit(80)
+          : Promise.resolve({ data: [] as WhitelistRow[] }),
+      ]);
+
+      let pricedLookup = priceOnce(searchQuery, brandName);
+      const [, firstLookup] = await Promise.all([secondPassPromise, pricedLookup]);
+      let [brandRow, browse, whitelist] = firstLookup;
+      const nextBrand = String(merged.brand || ai.brand_name || "");
+      if (secondPass && nextBrand && nextBrand.toLowerCase() !== firstBrand.toLowerCase()) {
+        brandName = nextBrand;
+        const pricedAfter = buildPricingSearch(ai);
         searchQuery = buildFastSearchQuery({
-          brand: pricedAfter.brand,
+          brand: nextBrand,
           brandTrusted: true,
-          productLine: pricedAfter.productLine,
+          productLine: pricedAfter.productLine || String(ai.product_line ?? ""),
           itemType: String(ai.item_type ?? ""),
           colour: String(ai.colour ?? ""),
           material: String(ai.material ?? ""),
           modelQuery: searchQuery,
         });
+        [brandRow, browse, whitelist] = await priceOnce(searchQuery, brandName);
       }
-      const priceStarted = Date.now();
-      const brandName = String(ai.brand_name ?? "Unknown");
-      const itemType = String(ai.item_type ?? "");
-      const [brandRow, browse, whitelist] = await Promise.all([
-        admin && brandName !== "Unknown"
-          ? admin.from("brands")
-            .select("brand_name, brand_tier, baseline_resale_gbp, ebay_min, ebay_max, display_tier")
-            .ilike("brand_name", brandName)
-            .limit(1)
-            .maybeSingle()
-          : Promise.resolve({ data: null }),
-        withTimeout(searchEbayBrowse(searchQuery, brandTrusted ? brandName : "", itemType), EBAY_TIMEOUT_MS + 200, "ebay")
-          .catch(() => ({ listings: [] as Listing[], total: 0, prices: [] as number[] })),
-        admin && brandName !== "Unknown"
-          ? admin.from("item_whitelist")
-            .select("brand, item_type, listing_title, price, platform, image_url, listing_url")
-            .ilike("brand", brandName)
-            .limit(80)
-          : Promise.resolve({ data: [] as WhitelistRow[] }),
-      ]);
 
       const brandData = (brandRow as { data: Record<string, unknown> | null }).data ?? null;
       const baseline = Number(brandData?.baseline_resale_gbp ?? 40) || 40;
       const band = whitelistPriceBand(((whitelist as { data: WhitelistRow[] | null }).data ?? []), itemType);
       const condition = normaliseCondition(ai.condition_grade);
+      const relevantPrices = relevantBrowsePrices(browse.listings, brandName, itemType);
       const pricedResale = resolveFastResale({
-        browsePrices: browse.prices,
+        browsePrices: relevantPrices.length > 0 ? relevantPrices : browse.prices,
         browseTotal: browse.total,
         whitelistMedian: band.median,
         whitelistCount: band.count,
@@ -1042,7 +1049,10 @@ async function persistScan(args: {
       ...(args.phash ? [{ cache_key: `ph:${args.phash}`, phash: args.phash, payload }] : []),
     ];
     const { error: fastErr } = await args.admin.from(CACHE_TABLE).upsert(rows, { onConflict: "cache_key" });
-    if (fastErr) console.warn("scan_test1_cache:", fastErr.message);
+    if (fastErr && !cacheTableWarningLogged) {
+      cacheTableWarningLogged = true;
+      console.warn("scan_test1_cache:", fastErr.message);
+    }
   })());
 
   return { ok: true as const, share_token: null };

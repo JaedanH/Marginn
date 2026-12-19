@@ -47,8 +47,9 @@ export const IDENTIFY_PROMPT = `Identify the item in the photo for a UK resale p
 Read every visible word: logos, stamps, neck labels, care labels, base marks, swing tags.
 brand_name is only the brand (Le Creuset, Next, Nike). Never put the item type in brand_name.
 If the brand is not readable, use Unknown and brand_confidence below 0.4.
-item_type is the object (casserole dish, coat, hoodie, trainers).
-search_query must include the brand when known, plus the item type. Never return a single generic word such as Pocket, Coat, or porcelain.
+item_type is a common UK resale category name: dress, top, t-shirt, shirt, blouse, jumper, hoodie, jacket, coat, jeans, trousers, skirt, trainers, boots, bag, casserole dish, mug, plate. 
+A striped sleeveless dress is a dress, not a nightdress. A cable-knit sleeveless top is a top or jumper, not a waistcoat, unless it is clearly a waistcoat.
+search_query must start with the brand when known, then the model or line number, then the item type. Never return a single generic word such as Pocket, Coat, or porcelain.
 condition_grade is one of LIKE_NEW, GOOD, LIGHT_WEAR, FADED, CRACKED_LOGO, STAINS, HEAVY_WEAR.
 item_type_bucket is HIGH, MED, or LOW.
 visible_text is the raw words you can read.

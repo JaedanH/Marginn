@@ -61,6 +61,35 @@ export function whitelistPriceBand(
   return { median: median(cleaned), count: cleaned.length, prices: cleaned };
 }
 
+const BRAND_TITLE_ALIASES: Record<string, string[]> = {
+  "ralph lauren": ["ralph lauren", "polo ralph"],
+  "levi's": ["levi's", "levis", "levi"],
+  "le creuset": ["le creuset", "creuset"],
+};
+
+export function listingMatchesBrand(title: string, brand: string): boolean {
+  const hay = title.toLowerCase();
+  const key = brand.trim().toLowerCase();
+  if (!key || key === "unknown") return true;
+  const aliases = BRAND_TITLE_ALIASES[key] ?? [key];
+  return aliases.some((alias) => hay.includes(alias));
+}
+
+export function relevantBrowsePrices(
+  listings: Array<{ title: string; price: number }>,
+  brand: string,
+  itemType: string,
+): number[] {
+  const typeNoun = itemType.trim().toLowerCase().split(/\s+/).pop() ?? "";
+  const matched = listings.filter((listing) => {
+    if (!listingMatchesBrand(listing.title, brand)) return false;
+    if (!typeNoun || typeNoun.length < 3) return true;
+    return listing.title.toLowerCase().includes(typeNoun) || listingMatchesBrand(listing.title, brand);
+  });
+  const pool = matched.length >= 3 ? matched : listings.filter((listing) => listingMatchesBrand(listing.title, brand));
+  return filterOutlierPrices((pool.length > 0 ? pool : listings).map((listing) => listing.price));
+}
+
 export function resolveFastResale(input: {
   browsePrices: number[];
   browseTotal: number;

@@ -4,7 +4,7 @@ import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { brandFromOcrText, canonicalBrand, mergeBrandEvidence } from "../supabase/functions/test-scanner-1/brandNormalise.ts";
 import { averageHashFromGray8x8, hammingDistanceHex, normalisePhash } from "../supabase/functions/test-scanner-1/phash.ts";
-import { resolveFastResale, whitelistPriceBand } from "../supabase/functions/test-scanner-1/pricingMath.ts";
+import { relevantBrowsePrices, resolveFastResale, whitelistPriceBand } from "../supabase/functions/test-scanner-1/pricingMath.ts";
 import { buildFastSearchQuery, isWeakSearchQuery, needsSecondPass } from "../supabase/functions/test-scanner-1/query.ts";
 import { scanQuotaBlock } from "../supabase/functions/test-scanner-1/quota.ts";
 import { averageHashFromRgba } from "../src/lib/perceptualHash.ts";
@@ -58,6 +58,18 @@ describe("fast scanner query", () => {
       brandConfidence: 0.2,
       searchQuery: "casserole dish",
       ocrBrand: "",
+    }), false);
+    equal(needsSecondPass({
+      brand: "Unknown",
+      brandConfidence: 0.2,
+      searchQuery: "casserole dish",
+      ocrBrand: "Le Creuset",
+    }), true);
+    equal(needsSecondPass({
+      brand: "Makita",
+      brandConfidence: 0.4,
+      searchQuery: "Makita drill",
+      ocrBrand: "",
     }), true);
     equal(needsSecondPass({
       brand: "Barbour",
@@ -65,6 +77,66 @@ describe("fast scanner query", () => {
       searchQuery: "Barbour wax jacket",
       ocrBrand: "Barbour",
     }), false);
+  });
+
+  test("keeps the brand, model number, and item type", () => {
+    const leCreuset = buildFastSearchQuery({
+      brand: "Le Creuset",
+      brandTrusted: false,
+      productLine: "",
+      itemType: "casserole dish",
+      colour: "orange",
+      material: "(likely stoneware)",
+      modelQuery: "orange casserole",
+    });
+    ok(leCreuset.toLowerCase().startsWith("le creuset"));
+    ok(leCreuset.toLowerCase().includes("casserole"));
+
+    const makita = buildFastSearchQuery({
+      brand: "Makita",
+      brandTrusted: false,
+      productLine: "",
+      itemType: "drill",
+      colour: "teal",
+      material: "",
+      modelQuery: "cordless drill",
+    });
+    ok(makita.toLowerCase().startsWith("makita"));
+
+    const pyrex = buildFastSearchQuery({
+      brand: "Pyrex",
+      brandTrusted: true,
+      productLine: "",
+      itemType: "jug",
+      colour: "",
+      material: "glass",
+      modelQuery: "glass jug",
+    });
+    ok(pyrex.toLowerCase().startsWith("pyrex"));
+
+    const jeans = buildFastSearchQuery({
+      brand: "Levi's",
+      brandTrusted: true,
+      productLine: "501",
+      itemType: "jeans",
+      colour: "blue",
+      material: "denim",
+      modelQuery: "blue jeans",
+    });
+    ok(jeans.includes("501"));
+    ok(jeans.toLowerCase().includes("jeans"));
+
+    const jacket = buildFastSearchQuery({
+      brand: "Barbour",
+      brandTrusted: true,
+      productLine: "",
+      itemType: "jacket",
+      colour: "green",
+      material: "waxed cotton",
+      modelQuery: "Barbour green and",
+    });
+    ok(jacket.toLowerCase().includes("jacket"));
+    ok(!/\b(and|with|of)$/i.test(jacket));
   });
 
   test("strips parenthetical guesses and the word Unknown", () => {
@@ -154,6 +226,17 @@ describe("fast scanner price bands", () => {
     });
     equal(priced.source, "item_whitelist");
     ok(priced.resaleGbp > 0);
+  });
+
+  test("drops listings that do not mention the brand before taking a median", () => {
+    const prices = relevantBrowsePrices([
+      { title: "Polo Ralph Lauren polo shirt", price: 45 },
+      { title: "Polo Ralph Lauren custom fit", price: 55 },
+      { title: "Ralph Lauren polo navy", price: 50 },
+      { title: "plain polo shirt", price: 8 },
+      { title: "kids polo", price: 6 },
+    ], "Ralph Lauren", "polo shirt");
+    ok(prices.every((price) => price >= 45));
   });
 });
 

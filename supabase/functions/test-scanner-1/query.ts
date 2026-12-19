@@ -1,7 +1,6 @@
 /**
- * Search-query rules for the fast scanner.
- * A marketplace query keeps the brand and the item type. Single generic words
- * such as "Pocket", "Coat", or "porcelain" are rejected (see PR #17).
+ * Search-query rules for Test Scanner 1.
+ * A detected brand always leads the query. Model numbers and the item-type noun stay.
  */
 
 export const WEAK_QUERY_WORDS = new Set([
@@ -22,6 +21,38 @@ export const WEAK_QUERY_WORDS = new Set([
   "product",
   "item",
   "unknown",
+]);
+
+const CONNECTORS = new Set(["and", "with", "of", "for", "the", "a", "an", "in", "on"]);
+const GENERIC_MATERIALS = new Set([
+  "wool",
+  "cotton",
+  "polyester",
+  "blend",
+  "mixed",
+  "fabric",
+  "material",
+  "likely",
+  "knit",
+  "knitted",
+]);
+const DISTINCTIVE_MATERIALS = new Set([
+  "leather",
+  "suede",
+  "cashmere",
+  "silk",
+  "linen",
+  "denim",
+  "wax",
+  "waxed",
+  "shearling",
+  "tweed",
+  "corduroy",
+  "gore-tex",
+  "goretex",
+  "cast",
+  "iron",
+  "stoneware",
 ]);
 
 const CONDITION_GRADES = new Set([
@@ -48,7 +79,6 @@ export function queryTokens(query: string): string[] {
     .filter(Boolean);
 }
 
-/** True when the query is empty, one token, or only weak marketplace words. */
 export function isWeakSearchQuery(query: string): boolean {
   const tokens = queryTokens(query);
   if (tokens.length === 0) return true;
@@ -62,6 +92,12 @@ export function queryContainsBrand(query: string, brand: string): boolean {
   return query.toLowerCase().includes(b);
 }
 
+function detectedBrand(brand: string): string {
+  const trimmed = brand.trim();
+  if (!trimmed || trimmed.toLowerCase() === "unknown") return "";
+  return trimmed;
+}
+
 function pushUnique(parts: string[], value: string) {
   const cleaned = value.trim();
   if (!cleaned) return;
@@ -70,9 +106,16 @@ function pushUnique(parts: string[], value: string) {
   parts.push(cleaned);
 }
 
-/** Drop guesses in brackets, the word Unknown, and repeated words. Keep 4–8 strong tokens. */
-export function cleanSearchQuery(query: string, brand = ""): string {
-  const withoutParens = query.replace(/\([^)]*\)/g, " ").replace(/\blikely\b/gi, " ");
+function materialTokens(material: string): string[] {
+  const tokens = queryTokens(material.replace(/\([^)]*\)/g, " "));
+  const distinctive = tokens.filter((token) => DISTINCTIVE_MATERIALS.has(token));
+  if (distinctive.length > 0) return distinctive;
+  return [];
+}
+
+/** Drop guesses, Unknown, generic materials, repeats, and a trailing connector. */
+export function cleanSearchQuery(query: string, brand = "", itemType = "", productLine = ""): string {
+  const withoutParens = query.replace(/\([^)]*\)/g, " ");
   const raw = withoutParens
     .replace(/[^a-zA-Z0-9'+\s-]/g, " ")
     .split(/\s+/)
@@ -83,33 +126,47 @@ export function cleanSearchQuery(query: string, brand = ""): string {
   for (const token of raw) {
     const key = token.toLowerCase();
     if (key === "unknown" || key === "unknownbrand" || key === "likely") continue;
+    if (GENERIC_MATERIALS.has(key)) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     tokens.push(token);
   }
-  const brandTokens = brand.trim() ? brand.trim().split(/\s+/) : [];
+
   const ordered: string[] = [];
-  for (const token of brandTokens) {
-    const key = token.toLowerCase();
-    if (!key || key === "unknown" || ordered.some((part) => part.toLowerCase() === key)) continue;
+  for (const token of detectedBrand(brand).split(/\s+/).filter(Boolean)) {
+    if (ordered.some((part) => part.toLowerCase() === token.toLowerCase())) continue;
+    ordered.push(token);
+  }
+  for (const token of productLine.trim().split(/\s+/).filter(Boolean)) {
+    if (ordered.some((part) => part.toLowerCase() === token.toLowerCase())) continue;
     ordered.push(token);
   }
   for (const token of tokens) {
     if (ordered.some((part) => part.toLowerCase() === token.toLowerCase())) continue;
     ordered.push(token);
   }
-  const strong = ordered.filter((token) => {
+  for (const token of itemType.trim().split(/\s+/).filter(Boolean)) {
     const key = token.toLowerCase();
-    return key !== "unknown" && !["likely", "blend", "maybe"].includes(key);
-  });
-  const clipped = strong.slice(0, 8);
+    if (!key || key === "unknown" || CONNECTORS.has(key)) continue;
+    if (ordered.some((part) => part.toLowerCase() === key)) continue;
+    ordered.push(token);
+  }
+
+  while (ordered.length > 0 && CONNECTORS.has(ordered[ordered.length - 1]!.toLowerCase())) {
+    ordered.pop();
+  }
+  const clipped = ordered.slice(0, 8);
+  while (clipped.length > 0 && CONNECTORS.has(clipped[clipped.length - 1]!.toLowerCase())) {
+    clipped.pop();
+  }
   if (clipped.length >= 2) return clipped.join(" ");
-  return clipped.join(" ") || "resale item";
+  const fallback = [detectedBrand(brand), itemType.trim()].filter(Boolean).join(" ");
+  return fallback || clipped.join(" ") || "resale item";
 }
 
 /**
- * Build a priced search string. Brand stays first when trusted.
- * Colour and item type fill in so the query is never a single generic word.
+ * Brand, then model or line, then item type, then colour.
+ * A detected brand always leads, even when confidence is below the trust line.
  */
 export function buildFastSearchQuery(input: {
   brand: string;
@@ -120,33 +177,33 @@ export function buildFastSearchQuery(input: {
   material: string;
   modelQuery?: string;
 }): string {
+  const brand = detectedBrand(input.brand);
   const parts: string[] = [];
-  if (input.brandTrusted) pushUnique(parts, input.brand);
+  if (brand) pushUnique(parts, brand);
   pushUnique(parts, input.productLine);
-  pushUnique(parts, input.material);
-  pushUnique(parts, input.colour);
   pushUnique(parts, input.itemType);
+  pushUnique(parts, input.colour);
+  for (const token of materialTokens(input.material)) pushUnique(parts, token);
 
   let query = parts.join(" ").trim();
   const model = (input.modelQuery ?? "").trim();
-  if (model && !isWeakSearchQuery(model)) {
-    const modelKeepsBrand = !input.brandTrusted || queryContainsBrand(model, input.brand);
-    if (modelKeepsBrand && queryTokens(model).length >= queryTokens(query).length) {
-      query = model;
-    }
+  if (model && !isWeakSearchQuery(model) && (!brand || queryContainsBrand(model, brand))) {
+    query = `${query} ${model}`.trim();
   }
 
-  if (input.brandTrusted && !queryContainsBrand(query, input.brand)) {
-    query = `${input.brand} ${query}`.trim();
+  if (brand && !queryContainsBrand(query, brand)) {
+    query = `${brand} ${query}`.trim();
+  }
+  if (input.itemType && !query.toLowerCase().includes(input.itemType.trim().toLowerCase().split(/\s+/).pop() ?? "")) {
+    query = `${query} ${input.itemType}`.trim();
+  }
+  if (input.productLine && !query.toLowerCase().includes(input.productLine.trim().toLowerCase())) {
+    query = `${brand} ${input.productLine} ${query}`.trim();
   }
   if (isWeakSearchQuery(query)) {
-    const fallback = [input.brandTrusted ? input.brand : "", input.itemType || "clothing item"]
-      .filter(Boolean)
-      .join(" ")
-      .trim();
-    query = fallback || "clothing item";
+    query = [brand, input.productLine, input.itemType || "clothing"].filter(Boolean).join(" ");
   }
-  return cleanSearchQuery(query, input.brandTrusted ? input.brand : "");
+  return cleanSearchQuery(query, brand, input.itemType, input.productLine);
 }
 
 export function needsSecondPass(input: {
@@ -155,16 +212,11 @@ export function needsSecondPass(input: {
   searchQuery: string;
   ocrBrand: string;
 }): boolean {
-  const brand = input.brand.trim();
-  const unknown = !brand || brand.toLowerCase() === "unknown";
-  const ocr = input.ocrBrand.trim();
-  // A readable OCR brand that disagrees is worth one more look. A middling
-  // confidence with a usable query is not — that fired on 17 of 31 live scans.
-  if (ocr && brand && ocr.toLowerCase() !== brand.toLowerCase() && input.brandConfidence < 0.85) {
-    return true;
-  }
-  if (unknown && !ocr) return true;
-  if (input.brandConfidence < 0.45 && !ocr) return true;
-  if (isWeakSearchQuery(input.searchQuery) && input.brandConfidence < 0.7) return true;
+  const brand = detectedBrand(input.brand);
+  const ocr = detectedBrand(input.ocrBrand);
+  // OCR or logo saw a brand the model did not resolve.
+  if (ocr && (!brand || ocr.toLowerCase() !== brand.toLowerCase())) return true;
+  // Model guessed a brand but is not confident. Unbranded Unknown is left alone.
+  if (brand && input.brandConfidence > 0 && input.brandConfidence < 0.55) return true;
   return false;
 }
