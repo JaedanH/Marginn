@@ -32,7 +32,29 @@ export const BRAND_ALIASES: Record<string, string> = {
   "george": "George",
   "george at asda": "George",
   asda: "George",
+  "levi strauss": "Levi's",
+  "levi strauss co": "Levi's",
+  "levi strauss & co": "Levi's",
+  "levi strauss and co": "Levi's",
+  "ralph lauren corporation": "Ralph Lauren",
+  makita: "Makita",
+  "makita corporation": "Makita",
+  zara: "Zara",
+  pyrex: "Pyrex",
+  denby: "Denby",
 };
+
+const LEGAL_SUFFIX =
+  /\b(?:incorporated|inc|ltd|limited|llc|plc|corporation|corp|company|co)\b\.?/gi;
+
+export function stripLegalName(raw: string): string {
+  return raw
+    .replace(/&/g, " ")
+    .replace(LEGAL_SUFFIX, " ")
+    .replace(/[^a-zA-Z0-9'+\s-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function compact(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -42,10 +64,12 @@ export function canonicalBrand(
   raw: string,
   catalogue: readonly BrandCatalogueRow[] = [],
 ): string {
-  const trimmed = raw.trim().replace(/\s+/g, " ");
+  const trimmed = stripLegalName(raw) || raw.trim().replace(/\s+/g, " ");
   if (!trimmed) return "";
   const lower = trimmed.toLowerCase();
   if (BRAND_ALIASES[lower]) return BRAND_ALIASES[lower]!;
+  const rawLower = raw.trim().toLowerCase().replace(/\s+/g, " ");
+  if (BRAND_ALIASES[rawLower]) return BRAND_ALIASES[rawLower]!;
 
   for (const row of catalogue) {
     const name = String(row.brand_name ?? "").trim();
@@ -109,7 +133,7 @@ export function mergeBrandEvidence(input: {
   catalogue?: readonly BrandCatalogueRow[];
 }): { brand: string; confidence: number; source: "logo" | "ocr" | "model" | "none" } {
   const catalogue = input.catalogue ?? [];
-  const logo = canonicalBrand(input.logoBrand, catalogue);
+  const logo = canonicalBrand(stripLegalName(input.logoBrand) || input.logoBrand, catalogue);
   const ocr = canonicalBrand(input.ocrBrand, catalogue);
   const model = canonicalBrand(input.modelBrand, catalogue);
 

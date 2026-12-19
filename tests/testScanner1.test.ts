@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import { equal, ok } from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
-import { brandFromOcrText, mergeBrandEvidence } from "../supabase/functions/test-scanner-1/brandNormalise.ts";
+import { brandFromOcrText, canonicalBrand, mergeBrandEvidence } from "../supabase/functions/test-scanner-1/brandNormalise.ts";
 import { averageHashFromGray8x8, hammingDistanceHex, normalisePhash } from "../supabase/functions/test-scanner-1/phash.ts";
 import { resolveFastResale, whitelistPriceBand } from "../supabase/functions/test-scanner-1/pricingMath.ts";
 import { buildFastSearchQuery, isWeakSearchQuery, needsSecondPass } from "../supabase/functions/test-scanner-1/query.ts";
@@ -46,11 +46,17 @@ describe("fast scanner query", () => {
     ok(query.toLowerCase().includes("coat"));
   });
 
-  test("asks for a second pass when the brand is only a guess", () => {
+  test("asks for a second pass only when the brand is missing or contradicted", () => {
     equal(needsSecondPass({
       brand: "Le Creuset",
       brandConfidence: 0.55,
       searchQuery: "Le Creuset casserole dish",
+      ocrBrand: "",
+    }), false);
+    equal(needsSecondPass({
+      brand: "Unknown",
+      brandConfidence: 0.2,
+      searchQuery: "casserole dish",
       ocrBrand: "",
     }), true);
     equal(needsSecondPass({
@@ -60,12 +66,31 @@ describe("fast scanner query", () => {
       ocrBrand: "Barbour",
     }), false);
   });
+
+  test("strips parenthetical guesses and the word Unknown", () => {
+    const query = buildFastSearchQuery({
+      brand: "Pyrex",
+      brandTrusted: true,
+      productLine: "",
+      itemType: "mixing bowl",
+      colour: "clear",
+      material: "(likely glass)",
+      modelQuery: "Pyrex Unknown mixing bowl (likely glass)",
+    });
+    ok(query.toLowerCase().includes("pyrex"));
+    ok(!query.toLowerCase().includes("unknown"));
+    ok(!query.includes("("));
+  });
 });
 
 describe("fast scanner brand cues", () => {
   test("reads Le Creuset and Next from label text", () => {
     equal(brandFromOcrText("LE CREUSET FRANCE 22").brand, "Le Creuset");
     equal(brandFromOcrText("NEXT UK size 12").brand, "Next");
+    equal(brandFromOcrText("MAKITA 18V").brand, "Makita");
+    equal(brandFromOcrText("PYREX").brand, "Pyrex");
+    equal(canonicalBrand("Levi Strauss & Co."), "Levi's");
+    equal(canonicalBrand("Ralph Lauren Corporation"), "Ralph Lauren");
   });
 
   test("OCR recovers a brand the model only guessed", () => {
@@ -160,5 +185,7 @@ describe("Test Scanner 1 deploy bundle", () => {
     ]) {
       ok(existsSync(path.join(root, "_shared", shared)), shared);
     }
+    ok(existsSync(path.join(root, "jwtLocal.ts")));
+    ok(existsSync(path.join(root, "imagePrep.ts")));
   });
 });

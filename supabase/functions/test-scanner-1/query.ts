@@ -70,6 +70,43 @@ function pushUnique(parts: string[], value: string) {
   parts.push(cleaned);
 }
 
+/** Drop guesses in brackets, the word Unknown, and repeated words. Keep 4–8 strong tokens. */
+export function cleanSearchQuery(query: string, brand = ""): string {
+  const withoutParens = query.replace(/\([^)]*\)/g, " ").replace(/\blikely\b/gi, " ");
+  const raw = withoutParens
+    .replace(/[^a-zA-Z0-9'+\s-]/g, " ")
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter(Boolean);
+  const seen = new Set<string>();
+  const tokens: string[] = [];
+  for (const token of raw) {
+    const key = token.toLowerCase();
+    if (key === "unknown" || key === "unknownbrand" || key === "likely") continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tokens.push(token);
+  }
+  const brandTokens = brand.trim() ? brand.trim().split(/\s+/) : [];
+  const ordered: string[] = [];
+  for (const token of brandTokens) {
+    const key = token.toLowerCase();
+    if (!key || key === "unknown" || ordered.some((part) => part.toLowerCase() === key)) continue;
+    ordered.push(token);
+  }
+  for (const token of tokens) {
+    if (ordered.some((part) => part.toLowerCase() === token.toLowerCase())) continue;
+    ordered.push(token);
+  }
+  const strong = ordered.filter((token) => {
+    const key = token.toLowerCase();
+    return key !== "unknown" && !["likely", "blend", "maybe"].includes(key);
+  });
+  const clipped = strong.slice(0, 8);
+  if (clipped.length >= 2) return clipped.join(" ");
+  return clipped.join(" ") || "resale item";
+}
+
 /**
  * Build a priced search string. Brand stays first when trusted.
  * Colour and item type fill in so the query is never a single generic word.
@@ -109,7 +146,7 @@ export function buildFastSearchQuery(input: {
       .trim();
     query = fallback || "clothing item";
   }
-  return query;
+  return cleanSearchQuery(query, input.brandTrusted ? input.brand : "");
 }
 
 export function needsSecondPass(input: {
@@ -120,8 +157,14 @@ export function needsSecondPass(input: {
 }): boolean {
   const brand = input.brand.trim();
   const unknown = !brand || brand.toLowerCase() === "unknown";
-  if (unknown || input.brandConfidence < 0.7) return true;
-  if (isWeakSearchQuery(input.searchQuery)) return true;
-  if (input.ocrBrand && brand.toLowerCase() !== input.ocrBrand.trim().toLowerCase()) return true;
+  const ocr = input.ocrBrand.trim();
+  // A readable OCR brand that disagrees is worth one more look. A middling
+  // confidence with a usable query is not — that fired on 17 of 31 live scans.
+  if (ocr && brand && ocr.toLowerCase() !== brand.toLowerCase() && input.brandConfidence < 0.85) {
+    return true;
+  }
+  if (unknown && !ocr) return true;
+  if (input.brandConfidence < 0.45 && !ocr) return true;
+  if (isWeakSearchQuery(input.searchQuery) && input.brandConfidence < 0.7) return true;
   return false;
 }

@@ -47,6 +47,8 @@ import {
 } from "./pricingMath.ts";
 import { buildFastSearchQuery, needsSecondPass, normaliseCondition } from "./query.ts";
 import { scanQuotaBlock } from "./quota.ts";
+import { bearerToken, verifyJwtLocally } from "./jwtLocal.ts";
+import { downscaleScanImage } from "./imagePrep.ts";
 
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 /** Confirmed Claude API id for Haiku 5.5 (Active Latest as of Dec 2026). */
@@ -63,8 +65,11 @@ function testScannerModel(): string {
 function testScannerSecondPassModel(): string {
   return env("TEST_SCANNER_SECOND_PASS_MODEL") || DEFAULT_SECOND_PASS_MODEL;
 }
-const IDENTIFY_TIMEOUT_MS = 2200;
-const SECOND_PASS_TIMEOUT_MS = 1600;
+const IDENTIFY_TIMEOUT_MS = 4500;
+const IDENTIFY_RETRY_TIMEOUT_MS = 3500;
+const SECOND_PASS_TIMEOUT_MS = 2200;
+const SERVER_MAX_LONG_EDGE = 1024;
+const RETRY_LONG_EDGE = 768;
 const VISION_OCR_TIMEOUT_MS = 900;
 const EBAY_TIMEOUT_MS = 1400;
 const BODY_KEYS = [
@@ -98,6 +103,28 @@ type Listing = {
 
 let ebayToken: { value: string; expiresAtMs: number } | null = null;
 let brandCache: { rows: BrandCatalogueRow[]; loadedAt: number } | null = null;
+let adminClient: SupabaseClient | null = null;
+let authClient: SupabaseClient | null = null;
+
+function getAdmin(): SupabaseClient | null {
+  const serviceKey = env("SUPABASE_SERVICE_ROLE_KEY") || env("SB_KEY");
+  const supabaseUrl = env("SUPABASE_URL");
+  if (!serviceKey || !supabaseUrl) return null;
+  if (!adminClient) {
+    adminClient = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  }
+  return adminClient;
+}
+
+function getAuthClient(): SupabaseClient | null {
+  const supabaseUrl = env("SUPABASE_URL");
+  const anon = env("SUPABASE_ANON_KEY");
+  if (!supabaseUrl || !anon) return null;
+  if (!authClient) {
+    authClient = createClient(supabaseUrl, anon, { auth: { persistSession: false, autoRefreshToken: false } });
+  }
+  return authClient;
+}
 
 function env(name: string): string {
   return (Deno.env.get(name) ?? "").trim().replace(/^["']|["']$/g, "");
@@ -155,18 +182,62 @@ function decodeJwtSub(req: Request): string | null {
 }
 
 async function getUserId(req: Request): Promise<string | null> {
-  const url = env("SUPABASE_URL");
-  const anon = env("SUPABASE_ANON_KEY");
-  const auth = req.headers.get("Authorization") ?? "";
-  if (!url || !anon || !auth.startsWith("Bearer ")) return decodeJwtSub(req);
-  try {
-    const client = createClient(url, anon, { global: { headers: { Authorization: auth } } });
-    const { data } = await client.auth.getUser();
-    if (data.user?.id) return data.user.id;
-  } catch {
-    /* fall through */
+  const token = bearerToken(req);
+  if (!token) return null;
+  const local = await verifyJwtLocally(token, env("SUPABASE_URL"));
+  if (local) return local;
+
+  const client = getAuthClient();
+  if (client) {
+    try {
+      const claimsApi = client.auth as unknown as {
+        getClaims?: (jwt?: string) => Promise<{ data?: { claims?: { sub?: string } } | null; error?: unknown }>;
+      };
+      if (typeof claimsApi.getClaims === "function") {
+        const { data, error } = await claimsApi.getClaims(token);
+        const sub = data?.claims?.sub;
+        if (!error && typeof sub === "string" && sub) return sub;
+      }
+    } catch {
+      /* fall through to the network user lookup */
+    }
+    try {
+      const { data } = await client.auth.getUser(token);
+      if (data.user?.id) return data.user.id;
+    } catch {
+      /* fall through */
+    }
   }
   return decodeJwtSub(req);
+}
+
+function thinkingForModel(model: string): { type: string } | undefined {
+  const id = model.toLowerCase();
+  if (id.includes("sonnet-5-5")) return { type: "between_tools" };
+  if (id.includes("haiku-5-5") || id.includes("sonnet-5") || id.includes("haiku-4")) return { type: "disabled" };
+  return undefined;
+}
+
+function partialIdentification(): Record<string, unknown> {
+  return {
+    brand_name: "Unknown",
+    brand_confidence: 0,
+    item_type: "item",
+    product_line: "",
+    colour: "",
+    material: "",
+    gender: "",
+    size_label: "",
+    condition_grade: "GOOD",
+    style: "",
+    category: "",
+    era: "",
+    sub_brand: "",
+    search_query: "resale item",
+    visible_text: "",
+    item_type_bucket: "MED",
+    trend_score: 5,
+  };
 }
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -229,12 +300,33 @@ async function googleOcrCues(image: ValidatedScanImage): Promise<{
   };
   const first = json.responses?.[0];
   const text = first?.fullTextAnnotation?.text ?? first?.textAnnotations?.[0]?.description ?? "";
-  const logo = first?.logoAnnotations?.[0];
+  const logos = first?.logoAnnotations ?? [];
+  const logo = logos[0];
+  const logoText = logos.map((entry) => String(entry.description ?? "")).filter(Boolean).join(" ");
   return {
-    text,
+    text: [text, logoText].filter(Boolean).join("\n"),
     logoBrand: String(logo?.description ?? ""),
     logoConfidence: typeof logo?.score === "number" ? logo.score : 0,
   };
+}
+
+async function identifyWithFallback(
+  images: ValidatedScanImage[],
+): Promise<{ ai: Record<string, unknown>; fallback: boolean }> {
+  try {
+    const ai = await callIdentifyModel(images, testScannerModel(), IDENTIFY_TIMEOUT_MS, "");
+    return { ai, fallback: false };
+  } catch (firstErr) {
+    console.warn("identify first attempt:", firstErr instanceof Error ? firstErr.message : "unknown");
+    try {
+      const smaller = await Promise.all(images.map((image) => downscaleScanImage(image, RETRY_LONG_EDGE)));
+      const ai = await callIdentifyModel(smaller, testScannerModel(), IDENTIFY_RETRY_TIMEOUT_MS, "");
+      return { ai, fallback: true };
+    } catch (retryErr) {
+      console.warn("identify retry:", retryErr instanceof Error ? retryErr.message : "unknown");
+      return { ai: partialIdentification(), fallback: true };
+    }
+  }
 }
 
 async function callIdentifyModel(
@@ -263,7 +355,7 @@ async function callIdentifyModel(
     body: JSON.stringify({
       model,
       max_tokens: 1200,
-      thinking: { type: "disabled" },
+      ...(thinkingForModel(model) ? { thinking: thinkingForModel(model) } : {}),
       output_config: {
         effort: "low",
         format: { type: "json_schema", schema: IDENTIFY_SCHEMA },
@@ -420,44 +512,74 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       images.push(validated);
     }
 
+    const authStarted = Date.now();
     userId = await getUserId(req);
+    const authMs = Date.now() - authStarted;
     if (!userId) return jsonResponse(req, { error: "Sign in to scan" }, 401);
     log.setUser(userId);
 
-    const serviceKey = env("SUPABASE_SERVICE_ROLE_KEY") || env("SB_KEY");
-    const supabaseUrl = env("SUPABASE_URL");
-    if (serviceKey && supabaseUrl) {
-      admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
-    }
+    admin = getAdmin();
 
     const dryRun = body.dry_run === true;
     const bypassCache = body.bypass_cache === true;
     const charityFloor = body.charity_floor === true;
+    const streamWanted = body.stream === true || body.stream === "true";
+    const phash = normalisePhash(body.perceptual_hash);
 
-    if (admin && !dryRun) {
+    const prepStarted = Date.now();
+    const prepared = await Promise.all(images.map((image) => downscaleScanImage(image, SERVER_MAX_LONG_EDGE)));
+    const prepMs = Date.now() - prepStarted;
+    const primary = prepared[0]!;
+
+    const tokenPrefetch = ebayAppToken().catch(() => null);
+    const fingerprintStarted = Date.now();
+    const fingerprintPromise = fingerprintFromMultipleScanBase64(prepared.map((img) => img.cleanBase64))
+      .then((sha) => ({ sha, ms: Date.now() - fingerprintStarted }))
+      .catch(() => ({ sha: "", ms: Date.now() - fingerprintStarted }));
+
+    const gateStarted = Date.now();
+    const gatePromise = (async () => {
+      if (!admin || dryRun) return { limited: null as Response | null, quotaMessage: null as string | null, ms: 0 };
+      const [{ data: profile }, ] = await Promise.all([
+        admin.from("profiles").select("plan, scans_limit, token_balance").eq("id", userId).maybeSingle(),
+      ]);
       const limited = await enforceUserRateLimit({
         admin,
-        userId,
+        userId: userId!,
         functionSlug: RATE_LIMIT_SLUG_ANALYSE_ITEM,
         req,
       });
-      if (limited) return limited;
+      return {
+        limited,
+        quotaMessage: scanQuotaBlock(profile),
+        ms: Date.now() - gateStarted,
+      };
+    })();
 
-      const { data: profile } = await admin
-        .from("profiles")
-        .select("plan, scans_limit, token_balance, role, partner_shop_id")
-        .eq("id", userId)
-        .maybeSingle();
-      const quotaMessage = scanQuotaBlock(profile);
-      if (quotaMessage) return jsonResponse(req, { error: quotaMessage, message: quotaMessage }, 402);
+    const brandsPromise = loadBrands(admin);
+    const ocrPromise = withTimeout(googleOcrCues(primary), VISION_OCR_TIMEOUT_MS, "ocr").catch(() => ({
+      text: "",
+      logoBrand: "",
+      logoConfidence: 0,
+    }));
+    const identifyStarted = Date.now();
+    const identifyPromise = identifyWithFallback(prepared);
+
+    const [gate, finger, ocr, catalogue, identified] = await Promise.all([
+      gatePromise,
+      fingerprintPromise,
+      ocrPromise,
+      brandsPromise,
+      identifyPromise,
+    ]);
+    void tokenPrefetch;
+    if (gate.limited) return gate.limited;
+    if (gate.quotaMessage) {
+      return jsonResponse(req, { error: gate.quotaMessage, message: gate.quotaMessage }, 402);
     }
 
-    const primary = images[0]!;
-    const sha = await fingerprintFromMultipleScanBase64(images.map((img) => img.cleanBase64));
-    const phash = normalisePhash(body.perceptual_hash);
-    const streamWanted = body.stream === true || body.stream === "true";
-
-    if (admin && !bypassCache) {
+    const sha = finger.sha;
+    if (admin && !bypassCache && sha) {
       const keys = [`sha:${sha}`, phash ? `ph:${phash}` : ""].filter(Boolean);
       const { data: cached, error: cacheErr } = await admin
         .from(CACHE_TABLE)
@@ -475,7 +597,14 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           identification_from_cache: true,
           fingerprint_from_cache: true,
           scanner: SCANNER_ID,
-          timings_ms: { total: Date.now() - started, cache: true },
+          timings_ms: {
+            auth: authMs,
+            prep: prepMs,
+            gate: gate.ms,
+            fingerprint: finger.ms,
+            total: Date.now() - started,
+            cache: true,
+          },
         };
         if (streamWanted) {
           return ndjson(req, [
@@ -487,20 +616,8 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       }
     }
 
-    const tokenPrefetch = ebayAppToken().catch(() => null);
-    const brandsPromise = loadBrands(admin);
-    const ocrPromise = withTimeout(googleOcrCues(primary), VISION_OCR_TIMEOUT_MS, "ocr").catch(() => ({
-      text: "",
-      logoBrand: "",
-      logoConfidence: 0,
-    }));
-    const identifyStarted = Date.now();
-    const [ocr, catalogue, modelRaw] = await Promise.all([
-      ocrPromise,
-      brandsPromise,
-      callIdentifyModel(images, testScannerModel(), IDENTIFY_TIMEOUT_MS, ""),
-    ]);
-    void tokenPrefetch;
+    const modelRaw = identified.ai;
+    const identifyMsMeasured = Date.now() - identifyStarted;
 
     const ocrHit = brandFromOcrText(`${ocr.text}\n${String(modelRaw.visible_text ?? "")}`, catalogue);
     let merged = mergeBrandEvidence({
@@ -536,15 +653,16 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     });
 
     let secondPass = false;
-    if (needsSecondPass({
-      brand: merged.brand,
-      brandConfidence: merged.confidence,
-      searchQuery,
-      ocrBrand: ocrHit.brand || canonicalBrand(ocr.logoBrand, catalogue),
-    })) {
+    const runSecondPass = async () => {
+      if (!needsSecondPass({
+        brand: merged.brand,
+        brandConfidence: merged.confidence,
+        searchQuery,
+        ocrBrand: ocrHit.brand || canonicalBrand(ocr.logoBrand, catalogue),
+      })) return;
       try {
         const retry = await callIdentifyModel(
-          images,
+          prepared,
           testScannerSecondPassModel(),
           SECOND_PASS_TIMEOUT_MS,
           `${ocr.text}\n${String(modelRaw.visible_text ?? "")}`.trim(),
@@ -580,7 +698,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       } catch (err) {
         console.warn("second pass skipped:", err instanceof Error ? err.message : "unknown");
       }
-    }
+    };
 
     const priced = buildPricingSearch(ai);
     ai = {
@@ -603,7 +721,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       });
     }
 
-    const identifyMs = Date.now() - identifyStarted;
+    const identifyMs = identifyMsMeasured;
     const scanId = crypto.randomUUID();
     const fingerprint = fastFingerprintId(
       String(ai.brand_guess ?? ai.brand_name ?? ""),
@@ -626,6 +744,26 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     };
 
     const finish = async () => {
+      await runSecondPass();
+      const pricedAfter = buildPricingSearch(ai);
+      ai = {
+        ...ai,
+        brand_name: pricedAfter.brand || (merged.brand && merged.confidence >= 0.55 ? merged.brand : "Unknown"),
+        brand_guess: pricedAfter.brandGuess || merged.brand,
+        brand_needs_check: pricedAfter.brandNeedsCheck,
+        product_line: pricedAfter.productLine,
+      };
+      if (pricedAfter.brand) {
+        searchQuery = buildFastSearchQuery({
+          brand: pricedAfter.brand,
+          brandTrusted: true,
+          productLine: pricedAfter.productLine,
+          itemType: String(ai.item_type ?? ""),
+          colour: String(ai.colour ?? ""),
+          material: String(ai.material ?? ""),
+          modelQuery: searchQuery,
+        });
+      }
       const priceStarted = Date.now();
       const brandName = String(ai.brand_name ?? "Unknown");
       const itemType = String(ai.item_type ?? "");
@@ -752,10 +890,15 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         brand_source: merged.source,
         price_source: pricedResale.source,
         timings_ms: {
+          auth: authMs,
+          prep: prepMs,
+          gate: gate.ms,
+          fingerprint: finger.ms,
           identify: identifyMs,
           price: Date.now() - priceStarted,
           total: Date.now() - started,
         },
+        identify_fallback: identified.fallback,
         pipeline_report: {
           pipeline_status: insufficient ? "partial" : "ok",
           issue_category: "none",
@@ -802,7 +945,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           try {
             push(analysisEvent);
             const full = await finish();
-            push({ event: "complete", data: full });
+            push({ event: "complete", data: { ...full, searchQuery, ai } });
           } catch (err) {
             push({
               event: "error",
@@ -853,13 +996,13 @@ async function persistScan(args: {
     id: args.scanId,
     user_id: args.userId,
     brand_name: args.brandName,
-    brand_confidence: args.ai.brand_confidence ?? 0,
+    brand_confidence: Math.round(Math.min(1, Math.max(0, Number(args.ai.brand_confidence ?? 0) || 0)) * 1000) / 1000,
     item_type_bucket: String(args.ai.item_type_bucket ?? "MED"),
     condition_grade: args.condition,
-    trend_score: Math.min(15, Math.max(0, Number(args.ai.trend_score ?? 5) || 5)),
+    trend_score: Math.round(Math.min(15, Math.max(0, Number(args.ai.trend_score ?? 5) || 5))),
     flip_score: args.full.flip_score,
     flip_score_breakdown: args.full.flip_score_breakdown,
-    m_score: args.full.m_score,
+    m_score: Math.round(Number(args.full.m_score ?? 0) || 0),
     m_score_breakdown: args.full.m_score_breakdown,
     buy_price_gbp: args.margin.buy_price_gbp,
     expected_resale_gbp: args.full.resale_price,
@@ -902,7 +1045,5 @@ async function persistScan(args: {
     if (fastErr) console.warn("scan_test1_cache:", fastErr.message);
   })());
 
-  const { data: tokenRow } = await args.admin.from("scans").select("share_token").eq("id", args.scanId).maybeSingle();
-  const share = (tokenRow as { share_token?: string } | null)?.share_token;
-  return { ok: true as const, share_token: typeof share === "string" ? share : null };
+  return { ok: true as const, share_token: null };
 }
