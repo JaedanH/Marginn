@@ -10,7 +10,7 @@ import {
 } from "./edgeSecrets.ts";
 
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
-/** Live analyse-item model. The parent `_shared` copy keeps the older id for whitelist scrapes. */
+/** Live analyse-item model. The parent `_shared` copy keeps the older id. */
 export const VISION_MODEL = "claude-sonnet-4-6";
 /** Vinted/Depop ScrapingBee cap. eBay Browse uses its own timeout in ebayBrowseApi. */
 export const SCRAPE_TIMEOUT_MS = 8_000;
@@ -88,7 +88,7 @@ function logScrapingBeeAuthFailure(context: string, status: number, body: string
   );
 }
 
-/** ScrapingBee HTML fetch — shared by market vision and whitelist builders. */
+/** ScrapingBee HTML fetch for Vinted/Depop market vision. */
 export async function scrapePageHtml(targetUrl: string): Promise<string> {
   const key = scrapingBeeKey();
   if (!key) {

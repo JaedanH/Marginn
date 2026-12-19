@@ -44,8 +44,8 @@ function diag(names: readonly string[]): EdgeSecretDiag {
 }
 
 const SCRAPINGBEE_ENV_NAMES = ["SCRAPINGBEE_API_KEY", "SCRAPINGBEE_KEY"] as const;
-const EBAY_APP_ID_ENV_NAMES = ["EBAY_APP_ID", "EBAY_FINDING_APP_ID"] as const;
-const EBAY_CERT_ID_ENV_NAMES = ["EBAY_CERT_ID", "EBAY_CERT_SECRET"] as const;
+const EBAY_APP_ID_ENV_NAMES = ["EBAY_CLIENT_ID", "EBAY_APP_ID", "EBAY_FINDING_APP_ID"] as const;
+const EBAY_CERT_ID_ENV_NAMES = ["EBAY_CLIENT_SECRET", "EBAY_CERT_ID", "EBAY_CERT_SECRET"] as const;
 const ANTHROPIC_ENV_NAMES = ["ANTHROPIC_API_KEY"] as const;
 const IMGBB_ENV_NAMES = ["IMGBB_API_KEY", "IMGBB_KEY"] as const;
 const GOOGLE_VISION_ENV_NAMES = ["GOOGLE_VISION_API_KEY"] as const;

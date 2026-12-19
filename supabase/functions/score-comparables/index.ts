@@ -3,8 +3,9 @@
  */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { browserPreflightResponse, corsHeadersForRequest } from "./_shared/cors.ts";
-import { anthropicKey } from "./_shared/edgeSecrets.ts";
+import { browserPreflightResponse, corsHeadersForRequest } from "../_shared/cors.ts";
+import { anthropicKey } from "../_shared/edgeSecrets.ts";
+import { readItemWhitelist } from "../_shared/itemWhitelistRead.ts";
 
 const HAIKU_MODEL = "claude-haiku-4-5-20251001";
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
@@ -166,7 +167,13 @@ Return ONLY a JSON array of ${listings.length} integers 0-100 in the same order.
       return Math.max(0, Math.min(100, Math.round(n)));
     });
 
-    return new Response(JSON.stringify({ scores: normalized }), {
+    const whitelist = await readItemWhitelist(
+      userClient,
+      scannedItem.brand,
+      scannedItem.itemType,
+    );
+
+    return new Response(JSON.stringify({ scores: normalized, whitelist }), {
       status: 200,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });

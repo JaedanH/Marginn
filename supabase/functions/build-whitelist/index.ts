@@ -1,65 +1,67 @@
 /**
- * Weekly item_whitelist builder — eBay sold + Vinted/Depop listed comps per brand.
+ * Weekly item_whitelist builder — official eBay Browse asking prices plus
+ * Marginn's own sold data. Marketplace Insights (sold) runs only when
+ * EBAY_MARKETPLACE_INSIGHTS_ENABLED is true.
  *
- * Secrets: EBAY_APP_ID, SCRAPINGBEE_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+ * Secrets: EBAY_CLIENT_ID + EBAY_CLIENT_SECRET (EBAY_APP_ID + EBAY_CERT_ID still work),
+ * SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
  * Optional: BUILD_WHITELIST_SECRET (cron/manual invoke without JWT)
+ * Optional: EBAY_MARKETPLACE_INSIGHTS_ENABLED (default off)
  *
  * Deploy: `supabase functions deploy build-whitelist`
  *
- * Scheduling (pick one):
- * 1. Supabase Dashboard → Edge Functions → build-whitelist → Cron → `0 3 * * 0` (Sun 03:00 UTC)
- *    Body: `{"brand_offset":0,"brand_limit":4,"chain":true}`
- * 2. pg_cron: see `supabase/migrations/20260601120100_build_whitelist_cron.sql`
- *
- * Timeout strategy:
- * - Default `brand_limit` = 4 brands per invocation (~12 ScrapingBee + 4 eBay calls).
- * - Pass `"chain": true` to fire-and-forget the next batch until all 30 brands are done.
- * - Full weekly run ≈ 8 chained invocations; avoid `brand_limit: 30` in one call (150s+ risk).
+ * Scheduling: `supabase/migrations/20261219170100_build_whitelist_cron.sql`
+ * Vault secrets: `project_url`, `build_whitelist_secret`
  *
  * POST body (all optional):
- * `{ "brand_offset": 0, "brand_limit": 4, "chain": true, "platforms": ["ebay","vinted","depop"] }`
+ * `{ "brand_offset": 0, "brand_limit": 4, "chain": true }`
  */
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { fetchEbaySoldListingsForWhitelist } from "../_shared/ebayWhitelistFetch.ts";
-import { logEdgeSecretsAtStartup } from "../_shared/edgeSecrets.ts";
 import {
-  fetchDepopListingsForWhitelist,
-  fetchVintedListingsForWhitelist,
-} from "../_shared/htmlWhitelistScrape.ts";
+  fetchEbayActiveListingsForWhitelist,
+  fetchEbaySoldInsightsForWhitelist,
+  marketplaceInsightsEnabled,
+  type EbayWhitelistListing,
+} from "../_shared/ebayWhitelistFetch.ts";
+import { logEdgeSecretsAtStartup } from "../_shared/edgeSecrets.ts";
 import { itemTypeFromTitle } from "../_shared/itemTypeFromTitle.ts";
+import { buildMarginnWhitelistRows } from "../_shared/marginnSoldWhitelist.ts";
 import { withRequestLog, type RequestLogHandle } from "../_shared/requestLog.ts";
 import {
-  depopSearchUrl,
-  vintedSearchUrl,
+  ebayBrandItemKeywords,
   WHITELIST_BRANDS,
+  WHITELIST_ITEM_TYPES,
 } from "../_shared/whitelistBrands.ts";
+import { computePriceStats, type PriceStats } from "../_shared/whitelistStats.ts";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const DEFAULT_BRAND_LIMIT = 4;
-const PLATFORMS = ["ebay", "vinted", "depop"] as const;
-type Platform = (typeof PLATFORMS)[number];
+const MIN_SAMPLE = 3;
 
-type WhitelistInsertRow = {
+type WhitelistSource = "ebay" | "ebay_sold" | "marginn";
+
+type WhitelistUpsertRow = {
   brand: string;
-  platform: Platform;
+  item_type: string;
+  source: WhitelistSource;
+  platform: string;
+  sample_size: number;
+  median_price: number;
+  p25: number;
+  p75: number;
+  trimmed_mean: number;
+  price: number;
   listing_id: string;
   listing_title: string;
-  price: number;
-  condition: string | null;
-  category: string | null;
-  image_url: string | null;
-  listing_url: string | null;
   date_scraped: string;
-  date_sold: string | null;
-  item_type: string;
+  updated_at: string;
 };
 
 type BuildBody = {
   brand_offset?: number;
   brand_limit?: number;
   chain?: boolean;
-  platforms?: Platform[];
 };
 
 function parseBody(raw: unknown): BuildBody {
@@ -69,23 +71,10 @@ function parseBody(raw: unknown): BuildBody {
     ? Math.floor(o.brand_offset)
     : undefined;
   const brand_limit = typeof o.brand_limit === "number" && o.brand_limit > 0
-    ? Math.min(30, Math.floor(o.brand_limit))
+    ? Math.min(WHITELIST_BRANDS.length, Math.floor(o.brand_limit))
     : undefined;
   const chain = o.chain === true;
-  let platforms: Platform[] | undefined;
-  if (Array.isArray(o.platforms)) {
-    platforms = o.platforms.filter((p): p is Platform =>
-      p === "ebay" || p === "vinted" || p === "depop"
-    );
-  }
-  return { brand_offset, brand_limit, chain, platforms };
-}
-
-function parseDateSold(raw: string | null): string | null {
-  if (!raw) return null;
-  const ms = Date.parse(raw);
-  if (!Number.isFinite(ms)) return null;
-  return new Date(ms).toISOString();
+  return { brand_offset, brand_limit, chain };
 }
 
 function authorize(req: Request): boolean {
@@ -101,156 +90,141 @@ function authorize(req: Request): boolean {
   return false;
 }
 
-async function existingListingIds(
-  supabase: ReturnType<typeof createClient>,
-  platform: Platform,
-  ids: string[],
-): Promise<Set<string>> {
-  if (ids.length === 0) return new Set();
-  const { data, error } = await supabase
-    .from("item_whitelist")
-    .select("listing_id")
-    .eq("platform", platform)
-    .in("listing_id", ids);
-  if (error) {
-    console.error("[build-whitelist] dedup lookup failed", platform, error.message);
-    return new Set();
-  }
-  return new Set((data ?? []).map((r: { listing_id: string }) => r.listing_id));
+function statsToRow(
+  brand: string,
+  itemType: string,
+  source: WhitelistSource,
+  stats: PriceStats,
+  nowIso: string,
+): WhitelistUpsertRow {
+  return {
+    brand,
+    item_type: itemType,
+    source,
+    platform: source === "marginn" ? "marginn" : "ebay",
+    sample_size: stats.count,
+    median_price: stats.median,
+    p25: stats.p25,
+    p75: stats.p75,
+    trimmed_mean: stats.trimmed,
+    price: stats.median,
+    listing_id: `${source}:${brand}:${itemType}`,
+    listing_title: `${brand} ${itemType} (${source})`,
+    date_scraped: nowIso,
+    updated_at: nowIso,
+  };
 }
 
-async function insertRows(
+function groupListingPrices(listings: EbayWhitelistListing[]): Map<string, number[]> {
+  const groups = new Map<string, number[]>();
+  for (const listing of listings) {
+    const itemType = itemTypeFromTitle(listing.listing_title);
+    const list = groups.get(itemType) ?? [];
+    list.push(listing.price);
+    groups.set(itemType, list);
+    const all = groups.get("all") ?? [];
+    all.push(listing.price);
+    groups.set("all", all);
+  }
+  return groups;
+}
+
+async function upsertRows(
   supabase: ReturnType<typeof createClient>,
-  rows: WhitelistInsertRow[],
+  rows: WhitelistUpsertRow[],
 ): Promise<number> {
   if (rows.length === 0) return 0;
-  const { error } = await supabase.from("item_whitelist").insert(rows);
+  const { error } = await supabase.from("item_whitelist").upsert(rows, {
+    onConflict: "brand,item_type,source",
+  });
   if (error) {
-    console.error("[build-whitelist] insert error", error.code, error.message);
+    console.error("[build-whitelist] upsert error", error.code, error.message);
     return 0;
   }
   return rows.length;
 }
 
+async function collectEbayRowsForBrand(
+  brand: string,
+  source: "ebay" | "ebay_sold",
+  fetchListings: (keywords: string) => Promise<EbayWhitelistListing[]>,
+  nowIso: string,
+): Promise<WhitelistUpsertRow[]> {
+  const rows: WhitelistUpsertRow[] = [];
+  const brandListings: EbayWhitelistListing[] = [];
+
+  for (const item of WHITELIST_ITEM_TYPES) {
+    const keywords = ebayBrandItemKeywords(brand, item.keywords);
+    const listings = await fetchListings(keywords);
+    brandListings.push(...listings);
+    const typed = listings.filter((l) => {
+      const detected = itemTypeFromTitle(l.listing_title);
+      return detected === item.type || detected === "unknown";
+    });
+    const prices = (typed.length >= MIN_SAMPLE ? typed : listings).map((l) => l.price);
+    const stats = computePriceStats(prices);
+    if (stats && stats.count >= MIN_SAMPLE) {
+      rows.push(statsToRow(brand, item.type, source, stats, nowIso));
+    }
+  }
+
+  const grouped = groupListingPrices(brandListings);
+  for (const [itemType, prices] of grouped) {
+    if (itemType === "unknown") continue;
+    if (rows.some((r) => r.item_type === itemType)) continue;
+    const stats = computePriceStats(prices);
+    if (stats && stats.count >= MIN_SAMPLE) {
+      rows.push(statsToRow(brand, itemType, source, stats, nowIso));
+    }
+  }
+
+  return rows;
+}
+
 async function processBrand(
   supabase: ReturnType<typeof createClient>,
   brand: string,
-  platforms: Platform[],
-): Promise<{ inserted: number; skipped: number; errors: string[] }> {
+): Promise<{ upserted: number; errors: string[] }> {
   const nowIso = new Date().toISOString();
-  let inserted = 0;
-  let skipped = 0;
   const errors: string[] = [];
+  let upserted = 0;
 
   console.log("[build-whitelist] brand start", brand);
 
-  if (platforms.includes("ebay")) {
+  try {
+    const ebayRows = await collectEbayRowsForBrand(
+      brand,
+      "ebay",
+      fetchEbayActiveListingsForWhitelist,
+      nowIso,
+    );
+    upserted += await upsertRows(supabase, ebayRows);
+    console.log("[build-whitelist] ebay", brand, { upserted: ebayRows.length });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    errors.push(`ebay:${msg}`);
+    console.error("[build-whitelist] ebay failed", brand, msg);
+  }
+
+  if (marketplaceInsightsEnabled()) {
     try {
-      const listings = await fetchEbaySoldListingsForWhitelist(brand);
-      const ids = listings.map((l) => l.listing_id);
-      const existing = await existingListingIds(supabase, "ebay", ids);
-      const rows: WhitelistInsertRow[] = [];
-      for (const l of listings) {
-        if (existing.has(l.listing_id)) {
-          skipped++;
-          continue;
-        }
-        rows.push({
-          brand,
-          platform: "ebay",
-          listing_id: l.listing_id,
-          listing_title: l.listing_title,
-          price: l.price,
-          condition: l.condition,
-          category: l.category,
-          image_url: l.image_url,
-          listing_url: l.listing_url,
-          date_scraped: nowIso,
-          date_sold: parseDateSold(l.date_sold),
-          item_type: itemTypeFromTitle(l.listing_title),
-        });
-      }
-      inserted += await insertRows(supabase, rows);
-      console.log("[build-whitelist] ebay", brand, { fetched: listings.length, inserted: rows.length });
+      const soldRows = await collectEbayRowsForBrand(
+        brand,
+        "ebay_sold",
+        fetchEbaySoldInsightsForWhitelist,
+        nowIso,
+      );
+      upserted += await upsertRows(supabase, soldRows);
+      console.log("[build-whitelist] ebay_sold", brand, { upserted: soldRows.length });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      errors.push(`ebay:${msg}`);
-      console.error("[build-whitelist] ebay failed", brand, msg);
+      errors.push(`ebay_sold:${msg}`);
+      console.error("[build-whitelist] insights failed", brand, msg);
     }
   }
 
-  if (platforms.includes("vinted")) {
-    try {
-      const listings = await fetchVintedListingsForWhitelist(vintedSearchUrl(brand));
-      const ids = listings.map((l) => l.listing_id);
-      const existing = await existingListingIds(supabase, "vinted", ids);
-      const rows: WhitelistInsertRow[] = [];
-      for (const l of listings) {
-        if (existing.has(l.listing_id)) {
-          skipped++;
-          continue;
-        }
-        rows.push({
-          brand,
-          platform: "vinted",
-          listing_id: l.listing_id,
-          listing_title: l.listing_title,
-          price: l.price,
-          condition: l.condition,
-          category: null,
-          image_url: l.image_url,
-          listing_url: l.listing_url,
-          date_scraped: nowIso,
-          date_sold: null,
-          item_type: itemTypeFromTitle(l.listing_title),
-        });
-      }
-      inserted += await insertRows(supabase, rows);
-      console.log("[build-whitelist] vinted", brand, { fetched: listings.length, inserted: rows.length });
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      errors.push(`vinted:${msg}`);
-      console.error("[build-whitelist] vinted failed", brand, msg);
-    }
-  }
-
-  if (platforms.includes("depop")) {
-    try {
-      const listings = await fetchDepopListingsForWhitelist(depopSearchUrl(brand));
-      const ids = listings.map((l) => l.listing_id);
-      const existing = await existingListingIds(supabase, "depop", ids);
-      const rows: WhitelistInsertRow[] = [];
-      for (const l of listings) {
-        if (existing.has(l.listing_id)) {
-          skipped++;
-          continue;
-        }
-        rows.push({
-          brand,
-          platform: "depop",
-          listing_id: l.listing_id,
-          listing_title: l.listing_title,
-          price: l.price,
-          condition: l.condition,
-          category: null,
-          image_url: l.image_url,
-          listing_url: l.listing_url,
-          date_scraped: nowIso,
-          date_sold: null,
-          item_type: itemTypeFromTitle(l.listing_title),
-        });
-      }
-      inserted += await insertRows(supabase, rows);
-      console.log("[build-whitelist] depop", brand, { fetched: listings.length, inserted: rows.length });
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      errors.push(`depop:${msg}`);
-      console.error("[build-whitelist] depop failed", brand, msg);
-    }
-  }
-
-  console.log("[build-whitelist] brand done", brand, { inserted, skipped, errors: errors.length });
-  return { inserted, skipped, errors };
+  console.log("[build-whitelist] brand done", brand, { upserted, errors: errors.length });
+  return { upserted, errors };
 }
 
 function chainNextInvocation(body: BuildBody, nextOffset: number): void {
@@ -265,7 +239,6 @@ function chainNextInvocation(body: BuildBody, nextOffset: number): void {
     brand_offset: nextOffset,
     brand_limit: body.brand_limit ?? DEFAULT_BRAND_LIMIT,
     chain: true,
-    platforms: body.platforms,
   };
 
   const headers: Record<string, string> = {
@@ -336,7 +309,6 @@ serve(
 
     const brandOffset = body.brand_offset ?? 0;
     const brandLimit = body.brand_limit ?? DEFAULT_BRAND_LIMIT;
-    const platforms = body.platforms?.length ? body.platforms : [...PLATFORMS];
     const brandsSlice = WHITELIST_BRANDS.slice(brandOffset, brandOffset + brandLimit);
 
     if (brandsSlice.length === 0) {
@@ -355,15 +327,31 @@ serve(
     log.setDetail(`brands ${brandOffset}+${brandsSlice.length}`);
 
     const supabase = createClient(supabaseUrl, serviceKey);
-    const perBrand: Record<string, { inserted: number; skipped: number; errors: string[] }> = {};
-    let totalInserted = 0;
-    let totalSkipped = 0;
+    const perBrand: Record<string, { upserted: number; errors: string[] }> = {};
+    let totalUpserted = 0;
 
     for (const brand of brandsSlice) {
-      const result = await processBrand(supabase, brand, platforms);
+      const result = await processBrand(supabase, brand);
       perBrand[brand] = result;
-      totalInserted += result.inserted;
-      totalSkipped += result.skipped;
+      totalUpserted += result.upserted;
+    }
+
+    let marginnUpserted = 0;
+    const marginnErrors: string[] = [];
+    if (brandOffset === 0) {
+      try {
+        const nowIso = new Date().toISOString();
+        const marginnRows = await buildMarginnWhitelistRows(supabase);
+        const payload = marginnRows.map((row) =>
+          statsToRow(row.brand, row.item_type, "marginn", row.stats, nowIso)
+        );
+        marginnUpserted = await upsertRows(supabase, payload);
+        totalUpserted += marginnUpserted;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        marginnErrors.push(msg);
+        console.error("[build-whitelist] marginn sold failed", msg);
+      }
     }
 
     const nextOffset = brandOffset + brandsSlice.length;
@@ -380,14 +368,16 @@ serve(
       total_brands: WHITELIST_BRANDS.length,
       next_brand_offset: hasMore ? nextOffset : null,
       chained: Boolean(body.chain && hasMore),
-      total_inserted: totalInserted,
-      total_skipped_duplicates: totalSkipped,
+      total_upserted: totalUpserted,
+      marginn_upserted: marginnUpserted,
+      marginn_errors: marginnErrors,
+      insights_enabled: marketplaceInsightsEnabled(),
       per_brand: perBrand,
-      platforms,
+      sources: marketplaceInsightsEnabled() ? ["ebay", "ebay_sold", "marginn"] : ["ebay", "marginn"],
     };
 
     console.log("[build-whitelist] run complete", JSON.stringify({
-      total_inserted: totalInserted,
+      total_upserted: totalUpserted,
       brands: brandsSlice.length,
       chained: summary.chained,
     }));
