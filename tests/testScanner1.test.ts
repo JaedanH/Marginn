@@ -620,6 +620,7 @@ describe("Test Scanner 1 background save", () => {
 describe("Test Scanner 1 request shape", () => {
   test("forces the identify tool for Haiku and never forces it for Sonnet 5.5", () => {
     const haiku = buildIdentifyRequest({ model: "claude-haiku-5-5", content: [], stream: true });
+    equal(haiku.max_tokens, 200);
     equal((haiku.tool_choice as { type?: string }).type, "tool");
     const sonnet = buildIdentifyRequest({ model: "claude-sonnet-5-5", content: [], stream: true });
     equal(sonnet.tool_choice, undefined);
@@ -647,6 +648,28 @@ describe("Test Scanner 1 tool stream", () => {
     equal(result.toolInput?.item_type, "trainers");
     equal(result.text, TOOL_JSON);
     ok(!result.text.includes("ignore this text"));
+  });
+
+  test("treats a max_tokens stop as an incomplete identify answer", () => {
+    const parser = createIdentifySseParser();
+    parser.push(`data: ${JSON.stringify({
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "tool_use", input: {} },
+    })}\n`);
+    parser.push(`data: ${JSON.stringify({
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: "{\"b\":\"Barbour\",\"c\":0.91" },
+    })}\n`);
+    parser.push(`data: ${JSON.stringify({
+      type: "message_delta",
+      delta: { stop_reason: "max_tokens" },
+      usage: { output_tokens: 80 },
+    })}\n`);
+    const result = parser.finish();
+    equal(result.stopReason, "max_tokens");
+    equal(result.toolInput?.t, undefined);
   });
 
   test("reads cache and token counts from the identify stream", () => {
@@ -734,7 +757,7 @@ describe("Test Scanner 1 deploy bundle", () => {
     }
     ok(existsSync(path.join(root, "jwtLocal.ts")));
     ok(existsSync(path.join(root, "imagePrep.ts")));
-    ok(entry.includes('event: "refine"'));
+    ok(entry.includes("close()"));
     ok(entry.includes("brand_confidence"));
   });
 });

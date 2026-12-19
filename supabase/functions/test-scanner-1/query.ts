@@ -343,7 +343,7 @@ export function buildFastSearchQuery(input: {
   }
   query = query.replace(/\bunknown\b/gi, " ");
   if (isWeakSearchQuery(query)) {
-    query = [brand, input.productLine, itemType || "clothing"].filter(Boolean).join(" ");
+    query = [brand, input.productLine, itemType].filter(Boolean).join(" ");
   }
   return stripPlaceholderQuery(keepOneItemType(cleanSearchQuery(query, brand, itemType, input.productLine), itemType));
 }

@@ -15,13 +15,14 @@ export interface IdentifyStreamResult {
   ttftMs: number;
   toolInput: Record<string, unknown> | null;
   usage: IdentifyUsage;
+  stopReason: string;
 }
 
 interface SseEvent {
   type?: string;
   index?: number;
   content_block?: { type?: string; input?: unknown };
-  delta?: { type?: string; text?: string; partial_json?: string };
+  delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string };
   message?: {
     content?: Array<{ type?: string; input?: unknown; text?: string }>;
     usage?: {
@@ -113,6 +114,7 @@ export function createIdentifySseParser(now: () => number = () => Date.now()) {
   let toolIndex: number | null = null;
   let stopped = false;
   let toolInput: Record<string, unknown> | null = null;
+  let stopReason = "";
   const usage: IdentifyUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
 
   const noteUsage = (rawUsage: SseEvent["usage"]) => {
@@ -147,6 +149,7 @@ export function createIdentifySseParser(now: () => number = () => Date.now()) {
     }
     if (event.type === "message_delta") {
       noteUsage(event.usage);
+      if (event.delta?.stop_reason) stopReason = event.delta.stop_reason;
       return;
     }
 
@@ -202,7 +205,7 @@ export function createIdentifySseParser(now: () => number = () => Date.now()) {
           toolInput = null;
         }
       }
-      return { text, ttftMs, toolInput, usage };
+      return { text, ttftMs, toolInput, usage, stopReason };
     },
   };
 }
@@ -221,7 +224,7 @@ export async function readIdentifyStream(
   timeoutMs: number,
   onPartial?: (hint: { brand: string; itemType: string; confidence: number }) => void,
 ): Promise<IdentifyStreamResult> {
-  if (!body) return { text: "", ttftMs: 0, toolInput: null, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } };
+  if (!body) return { text: "", ttftMs: 0, toolInput: null, usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, stopReason: "" };
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const parser = createIdentifySseParser();

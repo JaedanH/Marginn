@@ -36,6 +36,7 @@ import {
   IDENTIFY_PROMPT,
   IDENTIFY_SCHEMA,
   expandIdentifyKeys,
+  identifyHasItemType,
   parseIdentifyJson,
   readModelText,
 } from "./identifySchema.ts";
@@ -261,7 +262,8 @@ async function callIdentifyModelOmittingThinking(
     const detail = await res.text();
     throw new Error(`identify omit-thinking ${res.status} ${detail.slice(0, 180)}`);
   }
-  const payload = await res.json();
+  const payload = await res.json() as { stop_reason?: string };
+  if (payload.stop_reason === "max_tokens") throw new Error("identify incomplete");
   const input = toolInputFromMessage(payload);
   if (input) return expandIdentifyKeys(input);
   const text = readModelText(payload);
@@ -374,7 +376,7 @@ async function googleOcrCues(image: ValidatedScanImage): Promise<{
 }
 
 function validIdentify(ai: Record<string, unknown>): boolean {
-  return Boolean(String(ai.brand_name ?? "").trim() || String(ai.item_type ?? "").trim());
+  return identifyHasItemType(ai);
 }
 
 async function identifyWithFallback(
@@ -565,25 +567,37 @@ async function callIdentifyModel(
     cache_read_tokens: streamed.usage.cacheReadTokens,
     cache_write_tokens: streamed.usage.cacheWriteTokens,
   }));
-  if (streamed.toolInput) return expandIdentifyKeys(streamed.toolInput);
+  if (streamed.stopReason === "max_tokens") {
+    console.warn("identify stop_reason max_tokens");
+    throw new Error("identify incomplete");
+  }
+  if (streamed.toolInput) {
+    const expanded = expandIdentifyKeys(streamed.toolInput);
+    if (!identifyHasItemType(expanded)) throw new Error("identify missing item type");
+    return expanded;
+  }
   if (streamed.text) {
     try {
-      return expandIdentifyKeys(parseIdentifyJson(streamed.text));
+      const expanded = expandIdentifyKeys(parseIdentifyJson(streamed.text));
+      if (!identifyHasItemType(expanded)) throw new Error("identify missing item type");
+      return expanded;
     } catch (err) {
       console.warn("identify stream parse:", err instanceof Error ? err.message : "unknown");
     }
   }
-  // Keep whatever the stream produced so the second pass can still run.
-  console.warn("identify stream incomplete; using partial result");
+  console.warn("identify stream incomplete");
   const partial = earlyPriceHint;
-  return {
-    brand_name: partial?.brand || "Unknown",
-    brand_confidence: partial?.confidence || 0,
-    item_type: partial?.itemType || "",
-    product_line: "",
-    colour: "",
-    item_type_bucket: "",
-  };
+  if (partial?.itemType) {
+    return {
+      brand_name: partial.brand || "Unknown",
+      brand_confidence: partial.confidence || 0,
+      item_type: partial.itemType,
+      product_line: "",
+      colour: "",
+      item_type_bucket: "",
+    };
+  }
+  throw new Error("identify missing item type");
 }
 
 /** Non-stream fallback: the completed message carries the tool_use input object. */
@@ -615,7 +629,8 @@ async function callIdentifyModelFinal(
     const detail = await res.text();
     throw new Error(`identify final ${res.status} ${detail.slice(0, 180)}`);
   }
-  const payload = await res.json();
+  const payload = await res.json() as { stop_reason?: string };
+  if (payload.stop_reason === "max_tokens") throw new Error("identify incomplete");
   const input = toolInputFromMessage(payload);
   if (input) return expandIdentifyKeys(input);
   const text = readModelText(payload);
@@ -651,7 +666,8 @@ async function callIdentifyModelJson(
     const detail = await res.text();
     throw new Error(`identify json ${res.status} ${detail.slice(0, 180)}`);
   }
-  const payload = await res.json();
+  const payload = await res.json() as { stop_reason?: string };
+  if (payload.stop_reason === "max_tokens") throw new Error("identify incomplete");
   const input = toolInputFromMessage(payload);
   if (input) return expandIdentifyKeys(input);
   const text = readModelText(payload);
@@ -1372,11 +1388,22 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       const enc = new TextEncoder();
       const stream = new ReadableStream({
         async start(controller) {
-          const push = (obj: unknown) => controller.enqueue(enc.encode(`${JSON.stringify(obj)}\n`));
+          let closed = false;
+          const close = () => {
+            if (closed) return;
+            closed = true;
+            controller.close();
+          };
+          const push = (obj: unknown) => {
+            if (!closed) controller.enqueue(enc.encode(`${JSON.stringify(obj)}\n`));
+          };
           try {
             push(analysisEvent);
             const full = await finish();
             push({ event: "complete", data: { ...full, searchQuery, ai } });
+            // C19 and N01 were Unknown, so refine looked eligible and the stream
+            // stayed open for a second pass that emitted no refine. Close now.
+            close();
             const refinePending = shouldRefineBrand(
               String(ai.brand_name ?? merged.brand ?? ""),
               readConfidence(ai.brand_confidence),
@@ -1384,18 +1411,15 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
             if (!refinePending) return;
             try {
               const changed = await runSecondPass();
-              if (changed) {
+              if (changed && admin && !dryRun && !charityFloor) {
                 const refined = await finish(false);
-                push({ event: "refine", data: { ...refined, searchQuery, ai, second_pass: true } });
-                if (admin && !dryRun && !charityFloor) {
-                  schedule(admin.from("scans").update({
-                    brand_name: String(ai.brand_name ?? "Unknown"),
-                    brand_confidence: Math.round(Math.min(1, Math.max(0, Number(ai.brand_confidence ?? 0) || 0)) * 1000) / 1000,
-                    item_type_bucket: normaliseItemBucket(ai.item_type_bucket),
-                    expected_resale_gbp: refined.resale_price,
-                    resale_adj_gbp: refined.resale_price,
-                  }).eq("id", scanId));
-                }
+                schedule(admin.from("scans").update({
+                  brand_name: String(ai.brand_name ?? "Unknown"),
+                  brand_confidence: Math.round(Math.min(1, Math.max(0, Number(ai.brand_confidence ?? 0) || 0)) * 1000) / 1000,
+                  item_type_bucket: normaliseItemBucket(ai.item_type_bucket),
+                  expected_resale_gbp: refined.resale_price,
+                  resale_adj_gbp: refined.resale_price,
+                }).eq("id", scanId));
               }
             } catch (refineErr) {
               console.warn("second pass after complete:", refineErr instanceof Error ? refineErr.message : "unknown");
@@ -1412,7 +1436,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
               quotaHeld = false;
             }
           } finally {
-            controller.close();
+            close();
           }
         },
       });

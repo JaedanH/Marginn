@@ -3,14 +3,14 @@
 export const IDENTIFY_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["b", "c", "p", "t", "k", "u"],
+  required: ["t", "b", "c", "u", "p", "k"],
   properties: {
+    t: { type: "string" },
     b: { type: "string" },
     c: { type: "number" },
-    p: { type: "string" },
-    t: { type: "string" },
-    k: { type: "string" },
     u: { type: "string" },
+    p: { type: "string" },
+    k: { type: "string" },
   },
 } as const;
 
@@ -43,6 +43,12 @@ export function expandIdentifyKeys(raw: Record<string, unknown>): Record<string,
     colour: raw.colour ?? raw.k ?? "",
     item_type_bucket: raw.item_type_bucket ?? raw.u ?? "",
   };
+}
+
+/** A cut-off or empty item type is not a usable identify result. */
+export function identifyHasItemType(raw: Record<string, unknown> | null | undefined): boolean {
+  const type = String(raw?.item_type ?? raw?.t ?? "").trim().toLowerCase();
+  return Boolean(type) && type !== "item" && type !== "clothing";
 }
 
 export function readModelText(payload: unknown): string {
