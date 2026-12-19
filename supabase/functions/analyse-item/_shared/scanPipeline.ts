@@ -2,9 +2,20 @@
  * Scan pipeline helpers — Google Vision query refinement (not identification) + platform timeouts.
  */
 import { webDetectProductFromScanBase64 } from "./googleVisionWebDetection.ts";
+import {
+  GOOGLE_VISION_QUERY_MIN_CONFIDENCE,
+  mergeVisionSearchQuery,
+} from "./visionQueryMerge.ts";
+
+export { GOOGLE_VISION_QUERY_MIN_CONFIDENCE, mergeVisionSearchQuery };
+export {
+  isRejectedVisionLabel,
+  searchQueryStrength,
+  specificVisionTokens,
+  VISION_QUERY_STOPLIST,
+} from "./visionQueryMerge.ts";
 
 export const PLATFORM_SCRAPE_TIMEOUT_MS = 5_000;
-export const GOOGLE_VISION_QUERY_MIN_CONFIDENCE = 0.7;
 
 const SIZE_WORDS = new Set([
   "xs", "s", "m", "l", "xl", "xxl", "xxxl", "xxs", "small", "medium", "large", "size",
@@ -74,40 +85,57 @@ export async function refineSearchQueryWithGoogleVision(
   primaryMime: string,
   claudeBrandName: string,
   claudeFallbackQuery: string,
+  logoEvidence?: { brand: string; confidence: number; detectedBrandConfidence?: number },
 ): Promise<SearchQueryRefinementResult> {
+  const keepOriginal = (partial?: Partial<SearchQueryRefinementResult>): SearchQueryRefinementResult => ({
+    searchQuery: claudeFallbackQuery,
+    productName: partial?.productName ?? null,
+    googleVisionConfidence: partial?.googleVisionConfidence ?? 0,
+    queryRefinedByGoogleVision: false,
+  });
+
   try {
     const gv = await webDetectProductFromScanBase64(primaryB64, primaryMime);
     const label = gv.bestGuessLabel?.trim() ?? "";
     if (label && gv.confidence >= GOOGLE_VISION_QUERY_MIN_CONFIDENCE) {
-      const refined = buildOptimizedSearchQuery(label, claudeBrandName);
-      const searchQuery = refined || claudeFallbackQuery;
-      console.log("[Pipeline] Google Vision query refinement — using product name as query");
+      const merged = mergeVisionSearchQuery({
+        originalQuery: claudeFallbackQuery,
+        detectedBrand: claudeBrandName,
+        visionLabel: label,
+        visionConfidence: gv.confidence,
+        visionLogoBrand: logoEvidence?.brand,
+        visionLogoConfidence: logoEvidence?.confidence,
+        detectedBrandConfidence: logoEvidence?.detectedBrandConfidence,
+      });
+      if (merged.refined) {
+        console.log("[Pipeline] Google Vision query refinement — added specific labels");
+        return {
+          searchQuery: merged.searchQuery,
+          productName: label,
+          googleVisionConfidence: gv.confidence,
+          queryRefinedByGoogleVision: true,
+        };
+      }
+      console.log("[Pipeline] Google Vision query refinement — kept the stronger original query");
       return {
-        searchQuery,
+        searchQuery: merged.searchQuery || claudeFallbackQuery,
         productName: label,
         googleVisionConfidence: gv.confidence,
-        queryRefinedByGoogleVision: true,
+        queryRefinedByGoogleVision: false,
       };
     }
     console.log("[Pipeline] Google Vision unavailable — using Claude Vision query");
-    return {
-      searchQuery: claudeFallbackQuery,
+    return keepOriginal({
       productName: label || null,
       googleVisionConfidence: gv.confidence,
-      queryRefinedByGoogleVision: false,
-    };
+    });
   } catch (e) {
     console.warn(
       "[Pipeline] Google Vision query refinement failed — using Claude Vision query",
       e instanceof Error ? e.message : "unknown",
     );
     console.log("[Pipeline] Google Vision unavailable — using Claude Vision query");
-    return {
-      searchQuery: claudeFallbackQuery,
-      productName: null,
-      googleVisionConfidence: 0,
-      queryRefinedByGoogleVision: false,
-    };
+    return keepOriginal();
   }
 }
 

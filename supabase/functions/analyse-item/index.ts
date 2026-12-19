@@ -1991,10 +1991,11 @@ serve(withRequestLog("analyse-item", async (req, log: RequestLogHandle) => {
     );
 
     const claudeSearchQuery = priced.pricing.query;
+    const detectedBrand = priced.pricing.brand || priced.pricing.brandGuess;
     const queryRefinement = await refineSearchQueryWithGoogleVision(
       primaryB64,
       validatedImages[0]!.mimeType,
-      priced.pricing.brand,
+      detectedBrand,
       claudeSearchQuery,
     );
     const searchQuery = queryRefinement.searchQuery;
