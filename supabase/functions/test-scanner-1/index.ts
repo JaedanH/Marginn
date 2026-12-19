@@ -24,9 +24,11 @@ import { buildPricingSearch, readConfidence } from "./_shared/brandSearchQuery.t
 import { calculateFlipScore } from "./_shared/flipScore.ts";
 import { calculateMScore, mScoreTierFromBrandRow } from "./_shared/calculateMScore.ts";
 import {
+  applyRefineBrand,
   brandFromOcrText,
   canonicalBrand,
   mergeBrandEvidence,
+  shouldRefineBrand,
   type BrandCatalogueRow,
 } from "./brandNormalise.ts";
 import { fastFingerprintId } from "./fingerprint.ts";
@@ -47,7 +49,7 @@ import {
   whitelistPriceBand,
   type WhitelistRow,
 } from "./pricingMath.ts";
-import { buildFastSearchQuery, computeItemBucket, correctItemType, itemTypeFromText, needsSecondPass, normaliseCondition, normaliseItemBucket, stripPlaceholderQuery } from "./query.ts";
+import { buildFastSearchQuery, computeItemBucket, correctItemType, itemTypeFromText, normaliseCondition, normaliseItemBucket, stripPlaceholderQuery } from "./query.ts";
 import { scanQuotaBlock } from "./quota.ts";
 import { thinkingCannotBeDisabled, thinkingParamForModel } from "./thinkingPolicy.ts";
 import { buildIdentifyRequest } from "./identifyRequest.ts";
@@ -74,12 +76,10 @@ function testScannerHedgeModel(): string {
   return env("TEST_SCANNER_HEDGE_MODEL");
 }
 const IDENTIFY_TIMEOUT_MS = 2200;
-const IDENTIFY_RETRY_TIMEOUT_MS = 1800;
 const SECOND_PASS_TIMEOUT_MS = 1500;
 const SERVER_MAX_LONG_EDGE = 768;
 const IDENTIFY_LONG_EDGE = 512;
 const RETRY_LONG_EDGE = 512;
-const HEDGE_DELAY_MS = 700;
 const VISION_OCR_TIMEOUT_MS = 1800;
 const EBAY_TIMEOUT_MS = 2200;
 const BODY_KEYS = [
@@ -382,18 +382,13 @@ async function identifyWithFallback(
   const hedgeModel = testScannerHedgeModel();
   const primaryModel = testScannerModel();
   const primary = identifyOnce(small, IDENTIFY_TIMEOUT_MS, primaryModel).then((ai) => ({ ai, winner: "primary", model: primaryModel }));
+  // Hedge is off unless TEST_SCANNER_HEDGE_MODEL is set. The delayed primary retry never won and doubled cost.
   const hedge = hedgeModel
     ? identifyOnce(small, IDENTIFY_TIMEOUT_MS, hedgeModel).then((ai) => ({ ai, winner: "hedge", model: hedgeModel }))
-    : new Promise<{ ai: Record<string, unknown>; winner: string; model: string }>((resolve, reject) => {
-      setTimeout(() => {
-        identifyOnce(small, IDENTIFY_RETRY_TIMEOUT_MS, primaryModel)
-          .then((ai) => resolve({ ai, winner: "hedge", model: primaryModel }))
-          .catch(reject);
-      }, HEDGE_DELAY_MS);
-    });
+    : null;
 
   try {
-    const won = await firstValidIdentify([primary, hedge]);
+    const won = await firstValidIdentify(hedge ? [primary, hedge] : [primary]);
     console.log(JSON.stringify({ scanner: SCANNER_ID, event: "identify_winner", winner: won.winner, model: won.model }));
     return { ai: won.ai, fallback: false, winner: won.winner, model: won.model };
   } catch (err) {
@@ -972,6 +967,18 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       catalogue,
     });
 
+    console.log(JSON.stringify({
+      scanner: SCANNER_ID,
+      event: "identify_result",
+      brand: merged.brand || "Unknown",
+      brand_confidence: merged.confidence,
+      model_brand: String(modelRaw.brand_name ?? ""),
+      model_confidence: readConfidence(modelRaw.brand_confidence),
+      brand_source: merged.source,
+      item_type: String(modelRaw.item_type ?? ""),
+      item_type_bucket: String(modelRaw.item_type_bucket ?? ""),
+    }));
+
     let ai: Record<string, unknown> = {
       ...modelRaw,
       brand_name: merged.brand || "Unknown",
@@ -996,16 +1003,10 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
     });
 
     let secondPass = false;
-    const brandNeedsConfirm = merged.source === "model";
-    let brandConfirmed = merged.source === "ocr" || merged.source === "logo";
-    let secondPassDisagreed = false;
-    const runSecondPass = async () => {
-      if (!brandNeedsConfirm && !needsSecondPass({
-        brand: merged.brand,
-        brandConfidence: merged.confidence,
-        searchQuery,
-        ocrBrand: ocrHit.brand || canonicalBrand(ocr.logoBrand, catalogue),
-      })) return;
+    const runSecondPass = async (): Promise<boolean> => {
+      if (!shouldRefineBrand(merged.brand || String(ai.brand_name ?? ""), readConfidence(ai.brand_confidence))) {
+        return false;
+      }
       try {
         const retry = await callIdentifyModel(
           prepared,
@@ -1014,53 +1015,36 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
           ocr.text.trim(),
         );
         secondPass = true;
-        const retryOcr = brandFromOcrText(`${ocr.text}\n${String(retry.visible_text ?? "")}`, catalogue);
-        merged = mergeBrandEvidence({
-          modelBrand: String(retry.brand_name ?? merged.brand),
-          modelConfidence: readConfidence(retry.brand_confidence),
-          ocrBrand: retryOcr.brand || ocrHit.brand,
-          ocrConfidence: Math.max(retryOcr.confidence, ocrHit.confidence),
-          logoBrand: ocr.logoBrand,
-          logoConfidence: ocr.logoConfidence,
-          catalogue,
+        const refined = applyRefineBrand({
+          currentBrand: String(ai.brand_name ?? merged.brand ?? ""),
+          currentConfidence: readConfidence(ai.brand_confidence),
+          nextBrand: String(retry.brand_name ?? ""),
+          nextConfidence: readConfidence(retry.brand_confidence),
         });
+        if (!refined.changed) return false;
+        merged = { brand: refined.brand, confidence: refined.confidence, source: "model" };
         ai = {
           ...ai,
-          ...retry,
-          brand_name: merged.brand || "Unknown",
-          brand_confidence: merged.confidence,
-          condition_grade: normaliseCondition(retry.condition_grade ?? ai.condition_grade),
-          item_type_bucket: normaliseItemBucket(retry.item_type_bucket ?? ai.item_type_bucket),
-          item_type: correctItemType(String(retry.item_type ?? ai.item_type ?? ""), merged.brand, ocr.text),
+          brand_name: refined.brand,
+          brand_confidence: refined.confidence,
+          item_type: correctItemType(String(retry.item_type ?? ai.item_type ?? ""), refined.brand, ocr.text) || String(ai.item_type ?? ""),
+          product_line: String(retry.product_line ?? ai.product_line ?? "") || String(ai.product_line ?? ""),
         };
-        const retryBrand = String(retry.brand_name ?? "").trim().toLowerCase();
-        const firstBrand = String(modelRaw.brand_name ?? "").trim().toLowerCase();
-        const disagreed = Boolean(retryBrand) && retryBrand !== "unknown" && retryBrand !== firstBrand;
-        if (brandNeedsConfirm && disagreed) {
-          secondPassDisagreed = true;
-          merged = { brand: "", confidence: 0, source: "none" };
-          ai.brand_name = "Unknown";
-        } else if (brandNeedsConfirm) {
-          brandConfirmed = true;
-          merged = {
-            brand: merged.brand || String(modelRaw.brand_name ?? ""),
-            confidence: merged.confidence || readConfidence(modelRaw.brand_confidence),
-            source: "model",
-          };
-          ai.brand_name = merged.brand || "Unknown";
-        }
-        brandTrusted = Boolean(merged.brand) && !["unknown", "unbranded", "none"].includes(merged.brand.toLowerCase());
-        searchQuery = buildFastSearchQuery({
-          brand: merged.brand,
-          brandTrusted,
+        brandTrusted = true;
+        searchQuery = stripPlaceholderQuery(buildFastSearchQuery({
+          brand: refined.brand,
+          brandTrusted: true,
           productLine: String(ai.product_line ?? ""),
           itemType: String(ai.item_type ?? ""),
           colour: String(ai.colour ?? ""),
           material: String(ai.material ?? ""),
-          modelQuery: String(retry.search_query ?? ""),
-        });
+          modelQuery: "",
+        }));
+        ai.search_query = searchQuery;
+        return true;
       } catch (err) {
         console.warn("second pass skipped:", err instanceof Error ? err.message : "unknown");
+        return false;
       }
     };
 
@@ -1108,16 +1092,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
       },
     };
 
-    const finish = async () => {
-      if (brandNeedsConfirm) await runSecondPass();
-      else void runSecondPass();
-      if (brandNeedsConfirm && !secondPassDisagreed && !merged.brand && readConfidence(modelRaw.brand_confidence) >= 0.85) {
-        merged = {
-          brand: String(modelRaw.brand_name ?? ""),
-          confidence: readConfidence(modelRaw.brand_confidence),
-          source: "model",
-        };
-      }
+    const finish = async (persist = true) => {
       if (!merged.brand) {
         ai.brand_name = "Unknown";
         brandTrusted = false;
@@ -1259,6 +1234,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         identify_winner: identified.winner,
         identify_model: identified.model,
         brand_source: merged.source,
+        brand_confidence: readConfidence(ai.brand_confidence),
         price_source: pricedResale.source,
         timings_ms: {
           auth: authMs,
@@ -1288,7 +1264,7 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
         },
       };
 
-      if (admin && !dryRun && !charityFloor) {
+      if (persist && admin && !dryRun && !charityFloor) {
         full.scanPersist = { ok: true, skipped: true, reason: "deferred" };
         schedule(persistScan({
           admin,
@@ -1319,6 +1295,19 @@ serve(withRequestLog("test-scanner-1", async (req, log: RequestLogHandle) => {
             push(analysisEvent);
             const full = await finish();
             push({ event: "complete", data: { ...full, searchQuery, ai } });
+            const changed = await runSecondPass();
+            if (changed) {
+              const refined = await finish(false);
+              push({ event: "refine", data: { ...refined, searchQuery, ai, second_pass: true } });
+              if (admin && !dryRun && !charityFloor) {
+                schedule(admin.from("scans").update({
+                  brand_name: String(ai.brand_name ?? "Unknown"),
+                  brand_confidence: Math.round(Math.min(1, Math.max(0, Number(ai.brand_confidence ?? 0) || 0)) * 1000) / 1000,
+                  expected_resale_gbp: refined.resale_price,
+                  resale_adj_gbp: refined.resale_price,
+                }).eq("id", scanId));
+              }
+            }
           } catch (err) {
             push({
               event: "error",

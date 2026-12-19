@@ -2,7 +2,8 @@ import { describe, test } from "node:test";
 import { equal, ok } from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
-import { brandFromOcrText, canonicalBrand, mergeBrandEvidence } from "../supabase/functions/test-scanner-1/brandNormalise.ts";
+import { applyRefineBrand, brandFromOcrText, canonicalBrand, mergeBrandEvidence, shouldRefineBrand } from "../supabase/functions/test-scanner-1/brandNormalise.ts";
+import { toolInputFromMessage } from "../supabase/functions/test-scanner-1/identifyStream.ts";
 import { averageHashFromGray8x8, hammingDistanceHex, normalisePhash } from "../supabase/functions/test-scanner-1/phash.ts";
 import { relevantBrowsePrices, resolveFastResale, whitelistPriceBand } from "../supabase/functions/test-scanner-1/pricingMath.ts";
 import { IDENTIFY_PROMPT } from "../supabase/functions/test-scanner-1/identifySchema.ts";
@@ -96,7 +97,7 @@ describe("fast scanner query", () => {
   });
 
   test("tells the model that item_type_bucket is HIGH, MED or LOW", () => {
-    ok(IDENTIFY_PROMPT.includes("item_type_bucket must be one of: HIGH, MED, LOW"));
+    ok(IDENTIFY_PROMPT.includes("item_type_bucket is HIGH, MED, or LOW."));
     ok(IDENTIFY_PROMPT.includes("polo shirt"));
   });
 
@@ -321,10 +322,23 @@ describe("fast scanner brand cues", () => {
     equal(merged.source, "ocr");
   });
 
-  test("does not keep a model brand below the high confidence line", () => {
+  test("keeps a mid-confidence model brand that the 0.85 gate used to drop", () => {
+    const merged = mergeBrandEvidence({
+      modelBrand: "Barbour",
+      modelConfidence: 0.62,
+      ocrBrand: "",
+      ocrConfidence: 0,
+      logoBrand: "",
+      logoConfidence: 0,
+    });
+    equal(merged.brand, "Barbour");
+    equal(merged.source, "model");
+  });
+
+  test("drops a model brand below 0.55", () => {
     const merged = mergeBrandEvidence({
       modelBrand: "Radley",
-      modelConfidence: 0.62,
+      modelConfidence: 0.4,
       ocrBrand: "",
       ocrConfidence: 0,
       logoBrand: "",
@@ -332,6 +346,19 @@ describe("fast scanner brand cues", () => {
     });
     equal(merged.brand, "");
     equal(merged.source, "none");
+  });
+
+  test("OCR finds Primark without a catalogue row, which v4 could not", () => {
+    equal(brandFromOcrText("PRIMARK size 12", []).brand, "Primark");
+    const merged = mergeBrandEvidence({
+      modelBrand: "Unknown",
+      modelConfidence: 0.2,
+      ocrBrand: "Primark",
+      ocrConfidence: 0.84,
+      logoBrand: "",
+      logoConfidence: 0,
+    });
+    equal(merged.brand, "Primark");
   });
 
   test("OCR Primark wins over a weaker logo guess", () => {
@@ -479,6 +506,59 @@ function toolStream(options: { trailingNewline: boolean }): string {
   return options.trailingNewline ? `${body}\n` : body;
 }
 
+describe("Test Scanner 1 second pass", () => {
+  test("never blanks a named brand and only replaces it at higher confidence", () => {
+    equal(applyRefineBrand({
+      currentBrand: "Ralph Lauren",
+      currentConfidence: 0.7,
+      nextBrand: "Unknown",
+      nextConfidence: 0.2,
+    }).brand, "Ralph Lauren");
+    equal(applyRefineBrand({
+      currentBrand: "Unknown",
+      currentConfidence: 0.2,
+      nextBrand: "Primark",
+      nextConfidence: 0.8,
+    }).brand, "Primark");
+    equal(applyRefineBrand({
+      currentBrand: "Next",
+      currentConfidence: 0.6,
+      nextBrand: "Zara",
+      nextConfidence: 0.55,
+    }).brand, "Next");
+    equal(applyRefineBrand({
+      currentBrand: "Next",
+      currentConfidence: 0.6,
+      nextBrand: "Zara",
+      nextConfidence: 0.9,
+    }).brand, "Zara");
+    equal(shouldRefineBrand("Barbour", 0.9), false);
+    equal(shouldRefineBrand("Unknown", 0.2), true);
+    equal(shouldRefineBrand("Uniqlo", 0.7), true);
+  });
+});
+
+describe("Test Scanner 1 bucket parse", () => {
+  test("reads HIGH from a realistic Haiku tool output for Barbour", () => {
+    const input = toolInputFromMessage({
+      content: [{
+        type: "tool_use",
+        name: "identify_item",
+        input: {
+          brand_name: "Barbour",
+          brand_confidence: 0.91,
+          product_line: "Liddesdale",
+          item_type: "jacket",
+          colour: "olive",
+          item_type_bucket: "HIGH",
+        },
+      }],
+    });
+    equal(input?.brand_name, "Barbour");
+    equal(normaliseItemBucket(input?.item_type_bucket), "HIGH");
+  });
+});
+
 describe("Test Scanner 1 request shape", () => {
   test("forces the identify tool for Haiku and never forces it for Sonnet 5.5", () => {
     const haiku = buildIdentifyRequest({ model: "claude-haiku-5-5", content: [], stream: true });
@@ -582,5 +662,18 @@ describe("Test Scanner 1 deploy bundle", () => {
     }
     ok(existsSync(path.join(root, "jwtLocal.ts")));
     ok(existsSync(path.join(root, "imagePrep.ts")));
+    ok(entry.includes('event: "refine"'));
+    ok(entry.includes("brand_confidence"));
+  });
+});
+
+describe("Test Scanner 1 NDJSON refine", () => {
+  test("client handles complete before a later refine event", () => {
+    const reader = readFileSync(path.join("src", "lib", "scanEdgeResponse.ts"), "utf8");
+    const page = readFileSync(path.join("src", "pages", "scan", "page.tsx"), "utf8");
+    ok(reader.includes('obj.event === "refine"'));
+    ok(reader.includes("cbs.onComplete"));
+    ok(page.includes("onRefine"));
+    ok(page.includes("onComplete"));
   });
 });

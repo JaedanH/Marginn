@@ -319,6 +319,10 @@ export type ReadNdjsonScanResponseCallbacks = {
   onAnalysis?: () => void;
   /** Fired with `data` from an `analysis` event for staged UI. */
   onAnalysisData?: (data: Record<string, unknown>) => void;
+  /** Fired as soon as `complete` arrives, before a later `refine` event. */
+  onComplete?: (data: Record<string, unknown>) => void;
+  /** Fired when a second pass replaces the completed result. */
+  onRefine?: (data: Record<string, unknown>) => void;
 };
 
 function normalizeNdjsonCallbacks(
@@ -359,7 +363,14 @@ function handleNdjsonEventLine(
       }
     );
   }
-  if (obj.event === "complete" && obj.data) onComplete(obj.data);
+  if (obj.event === "complete" && obj.data) {
+    cbs.onComplete?.(obj.data);
+    onComplete(obj.data);
+  }
+  if (obj.event === "refine" && obj.data) {
+    cbs.onRefine?.(obj.data);
+    onComplete(obj.data);
+  }
 }
 
 /**

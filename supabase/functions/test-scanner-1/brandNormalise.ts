@@ -222,11 +222,50 @@ export function mergeBrandEvidence(input: {
   if (acceptCue(logoRaw, input.logoConfidence, 0.7)) {
     return { brand: logoRaw, confidence: Math.max(input.logoConfidence, 0.86), source: "logo" };
   }
-  // A model-only brand is kept only at high confidence. The second pass confirms it.
-  if (modelKnown && input.modelConfidence >= 0.85) {
+  // v4 kept any named model brand. 0.85 dropped correct first-pass brands whose
+  // confidence sat in the mid range. 0.55 keeps those and still drops a weak guess.
+  if (modelKnown && input.modelConfidence >= MODEL_BRAND_MIN_CONFIDENCE) {
     return { brand: model, confidence: input.modelConfidence, source: "model" };
   }
   return { brand: "", confidence: 0, source: "none" };
+}
+
+/** Model-only brands at or above this confidence are returned on the first result. */
+export const MODEL_BRAND_MIN_CONFIDENCE = 0.55;
+
+/** High confidence skips the second pass. Mid and low confidence, and Unknown, do not. */
+export const HIGH_BRAND_CONFIDENCE = 0.85;
+
+export function shouldRefineBrand(brand: string, confidence: number): boolean {
+  const name = brand.trim().toLowerCase();
+  if (!name || name === "unknown" || name === "unbranded" || name === "none") return true;
+  return confidence < HIGH_BRAND_CONFIDENCE;
+}
+
+/**
+ * A second pass may fill an Unknown brand, or replace a named brand with a
+ * different named brand at higher confidence. It must never blank a brand.
+ */
+export function applyRefineBrand(input: {
+  currentBrand: string;
+  currentConfidence: number;
+  nextBrand: string;
+  nextConfidence: number;
+}): { brand: string; confidence: number; changed: boolean } {
+  const current = input.currentBrand.trim();
+  const next = input.nextBrand.trim();
+  const currentNamed = Boolean(current) && !["unknown", "unbranded", "none"].includes(current.toLowerCase());
+  const nextNamed = Boolean(next) && !["unknown", "unbranded", "none"].includes(next.toLowerCase());
+  if (!nextNamed) {
+    return { brand: currentNamed ? current : "Unknown", confidence: input.currentConfidence, changed: false };
+  }
+  if (!currentNamed) {
+    return { brand: next, confidence: input.nextConfidence, changed: true };
+  }
+  if (next.toLowerCase() !== current.toLowerCase() && input.nextConfidence > input.currentConfidence) {
+    return { brand: next, confidence: input.nextConfidence, changed: true };
+  }
+  return { brand: current, confidence: input.currentConfidence, changed: false };
 }
 
 /** Prefer a longer visible brand when OCR also hits a shorter neighbour such as Next beside George. */

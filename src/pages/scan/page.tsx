@@ -1215,6 +1215,28 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
             );
             setActiveTab('results');
           },
+          onComplete: (completeData) => {
+            setIdentifiedItem(
+              buildPartialIdentifiedFromStreamAnalysis(
+                completeData,
+                scanMode,
+                heroPreviewUrl,
+                buyPrice
+              )
+            );
+            setPricesLoading(false);
+            setActiveTab('results');
+          },
+          onRefine: (refineData) => {
+            setIdentifiedItem(
+              buildPartialIdentifiedFromStreamAnalysis(
+                refineData,
+                scanMode,
+                heroPreviewUrl,
+                buyPrice
+              )
+            );
+          },
         });
         setScanStep(4);
       } else {
