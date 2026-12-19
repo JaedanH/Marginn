@@ -1,6 +1,8 @@
 import { useState, useRef } from 'react';
 import { useAuth } from '../../../context/AuthContext';
 import { supabaseFunctionUrl } from '../../../lib/supabaseFunctions';
+import { perceptualHashFromFile } from '../../../lib/perceptualHash';
+import { scanEncodeLongEdge, scannerFunctionSlug, scannerMode } from '../../../lib/scannerFlag';
 import { buildEffectiveMargin, encodeImageForScan, readNdjsonScanResponse } from '../../../lib/scanEdgeResponse';
 import {
   resolveComparablesFromScanPayload,
@@ -56,7 +58,6 @@ interface NewScanSectionProps {
   scanResults: ScanResult | null;
 }
 
-const EDGE_FN_URL = supabaseFunctionUrl('analyse-item');
 
 const PLATFORM_FEES_RATE = 0.12;
 const SHIPPING_COST = 4;
@@ -193,9 +194,11 @@ export default function NewScanSection({
     setError(null);
 
     try {
-      const encoded = await encodeImageForScan(selectedFile);
+      const mode = scannerMode();
+      const encoded = await encodeImageForScan(selectedFile, scanEncodeLongEdge(mode));
+      const photoHash = await perceptualHashFromFile(selectedFile);
 
-      const response = await fetch(EDGE_FN_URL, {
+      const response = await fetch(supabaseFunctionUrl(scannerFunctionSlug(mode)), {
         method: 'POST',
         headers: await edgeFunctionAuthHeaders({ session }),
         body: JSON.stringify({
@@ -204,6 +207,7 @@ export default function NewScanSection({
           buy_price: parseFloat(buyPrice) || 0,
           mode: 'standard',
           stream: true,
+          ...(photoHash ? { perceptual_hash: photoHash } : {}),
           ...(user?.id ? { user_id: user.id } : {}),
         }),
       });

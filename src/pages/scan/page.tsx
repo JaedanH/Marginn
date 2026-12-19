@@ -9,6 +9,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { supabase, edgeFunctionAuthHeaders } from '@/supabaseClient';
 import { supabaseFunctionUrl } from '../../lib/supabaseFunctions';
+import { perceptualHashFromFile } from '../../lib/perceptualHash';
+import { scanEncodeLongEdge, scannerFunctionSlug, scannerMode, TEST_SCANNER_LABEL } from '../../lib/scannerFlag';
 import {
   buildEffectiveMargin,
   encodeImageForScan,
@@ -53,7 +55,6 @@ import {
 } from '../../lib/findBestComparables';
 
 const STRIPE_SUCCESS_URL = supabaseFunctionUrl('stripe-success');
-const EDGE_FN_URL = supabaseFunctionUrl('analyse-item');
 
 export interface IdentifiedItem {
   id: string;
@@ -825,6 +826,7 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
   const [flagsOpen, setFlagsOpen] = useState(false);
   /** True after `analysis` NDJSON event until full merge from `complete`. */
   const [pricesLoading, setPricesLoading] = useState(false);
+  const [compareSummary, setCompareSummary] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
@@ -1112,7 +1114,11 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
 
     let scanCompleted = false;
     try {
-      const encodedList = await Promise.all(snapPhotos.map((p) => encodeImageForScan(p.file)));
+      const mode = scannerMode();
+      const encodedList = await Promise.all(
+        snapPhotos.map((p) => encodeImageForScan(p.file, scanEncodeLongEdge(mode))),
+      );
+      const photoHash = snapPhotos[0] ? await perceptualHashFromFile(snapPhotos[0].file) : null;
       if (encodedList.some((e) => !e.base64)) {
         throw new Error('Failed to prepare image');
       }
@@ -1142,6 +1148,7 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
         mode: scanMode.toLowerCase(),
         user_id: effectiveUserId,
         stream: true,
+        ...(photoHash ? { perceptual_hash: photoHash } : {}),
         ...(partnerShopForBody ? { partner_shop_id: partnerShopForBody } : {}),
       };
       if (encodedList.length === 1) {
@@ -1160,7 +1167,27 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
         console.warn('[Scan] No access token on analyse-item request — history may not save');
       }
 
-      const res = await fetch(EDGE_FN_URL, {
+      const edgeUrl = supabaseFunctionUrl(scannerFunctionSlug(mode));
+      if (mode === 'compare') {
+        const classicStarted = Date.now();
+        void fetch(supabaseFunctionUrl('analyse-item'), {
+          method: 'POST',
+          headers: edgeHeaders,
+          body: JSON.stringify({ ...scanBody, stream: false }),
+        }).then(async (classicRes) => {
+          const classicJson = (await classicRes.json().catch(() => ({}))) as Record<string, unknown>;
+          const classicAi = (classicJson.ai ?? {}) as Record<string, unknown>;
+          setCompareSummary(
+            `${TEST_SCANNER_LABEL} vs classic · Classic ${Date.now() - classicStarted} ms · ${String(classicAi.brand_name ?? classicJson.brand_name ?? '—')} · ${String(classicJson.searchQuery ?? '—')}`,
+          );
+        }).catch(() => setCompareSummary(`${TEST_SCANNER_LABEL}: classic scanner did not return a result.`));
+      } else if (mode === 'test1') {
+        setCompareSummary(TEST_SCANNER_LABEL);
+      } else {
+        setCompareSummary(null);
+      }
+
+      const res = await fetch(edgeUrl, {
         method: 'POST',
         headers: edgeHeaders,
         body: JSON.stringify(scanBody),
@@ -1187,6 +1214,28 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
               )
             );
             setActiveTab('results');
+          },
+          onComplete: (completeData) => {
+            setIdentifiedItem(
+              buildPartialIdentifiedFromStreamAnalysis(
+                completeData,
+                scanMode,
+                heroPreviewUrl,
+                buyPrice
+              )
+            );
+            setPricesLoading(false);
+            setActiveTab('results');
+          },
+          onRefine: (refineData) => {
+            setIdentifiedItem(
+              buildPartialIdentifiedFromStreamAnalysis(
+                refineData,
+                scanMode,
+                heroPreviewUrl,
+                buyPrice
+              )
+            );
           },
         });
         setScanStep(4);
@@ -1540,7 +1589,8 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
       // ─────────────────────────────────────────────────────────────────────
 
       // ── Decrement scan count for limited-plan users ───────────────────────
-      if (persistOk) {
+      const quotaCounted = (responseData as { quota_counted?: boolean }).quota_counted === true;
+      if (persistOk && !quotaCounted) {
         try {
           await decrementScan();
         } catch (decrementErr) {
@@ -1925,6 +1975,12 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
                 <i className="ri-error-warning-line text-red-500 text-sm"></i>
                 <p className="text-xs text-red-700">{error}</p>
               </div>
+            )}
+
+            {compareSummary && (
+              <p className="rounded-2xl border border-[#1a3d2b]/15 bg-[#f6f4f0] px-3 py-2 text-xs text-[#122b1e]">
+                {compareSummary}
+              </p>
             )}
 
             {/* Scan button */}
@@ -2361,6 +2417,12 @@ export default function ScanPage({ embedded = false }: ScanPageProps) {
                 <i className="ri-error-warning-line text-red-500"></i>
                 <p className="text-sm text-red-700">{error}</p>
               </div>
+            )}
+
+            {compareSummary && (
+              <p className="mb-3 rounded-2xl border border-[#1a3d2b]/15 bg-[#f6f4f0] px-3 py-2 text-xs text-[#122b1e]">
+                {compareSummary}
+              </p>
             )}
 
             <button
